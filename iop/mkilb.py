@@ -15,11 +15,17 @@ DECLARE_IMPORT(<n>, <f>)`, becomes <outdir>/<lib>.ilb in Sony's ILB format:
 
 The x-variants (xstdio: the same library at a newer minor version) are left
 out: the loader only checks the major version, and the base table's entries
-include theirs. A header with two base tables (mcman.h) cannot say which entry
-is whose; it is skipped, with a message.
+include theirs. A table is kept when its name in the header is the library's,
+case aside: iomanX.h's iomanx is a library of its own (ioman_mod.h's ioman and
+rsio2man.h's sio2man are not). An index with two names (iomanx's AddDrv and
+iomanX_AddDrv) gets both. A header with two base
+tables (mcman.h) cannot say which entry is whose; it is skipped, with a
+message.
 
 <outdir>/ps2sdk.rsp lists the libraries for the link (clang @<file>), all but
-accdvd: an alternative CD/DVD driver with cdvdman's entry names.
+accdvd (an alternative CD/DVD driver with cdvdman's entry names) and iomanx
+(AddDrv and DelDrv are ioman's names too): a module that uses iomanx names
+<outdir>/iomanx.ilb before @ps2sdk.rsp.
 """
 import os
 import re
@@ -31,7 +37,7 @@ TABLE = re.compile(
 ENTRY = re.compile(r'^\s*#\s*define\s+I_\w+\s+DECLARE_IMPORT\(\s*(\d+)\s*,\s*(\w+)\s*\)', re.M)
 
 
-LEAVE_OUT = {'accdvd'}
+LEAVE_OUT = {'accdvd', 'iomanx'}
 
 
 def write(dest, text):
@@ -52,7 +58,7 @@ def main():
                 continue
             path = os.path.join(root, f)
             text = open(path, encoding='latin-1').read()
-            tables = [(lib, int(ma), int(mi)) for prefix, lib, ma, mi in TABLE.findall(text) if prefix == lib]
+            tables = [(lib, int(ma), int(mi)) for prefix, lib, ma, mi in TABLE.findall(text) if prefix.lower() == lib.lower()]
             if not tables:
                 continue
             if len(tables) > 1:
