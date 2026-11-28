@@ -99,7 +99,12 @@ void mx__thread_keep(int id); /* thread.c: mx_exit leaves it */
 #define LEAF_PAGES 64u
 #define VM_PAGES ((MX_VM_LIMIT - MX_VM_BASE) / MX_VM_PAGE)
 #define REG_PAGES ((MX_VM_REGION_LIMIT - MX_VM_REGION_BASE) / MX_VM_PAGE)
-#define NDIR ((VM_PAGES + REG_PAGES) / LEAF_PAGES)
+/* then a core's fast part while its process is not in front (mx OS plan
+   step 6, part 5): the core's addresses, 0 up to the kernel's, as pages
+   (CORE_PG0 + va / PAGE) on the frames they had (mx__vm_core_split) */
+#define CORE_PG0 (VM_PAGES + REG_PAGES)
+#define CORE_PAGES ((MX_CORE_HI / MX_VM_PAGE + LEAF_PAGES - 1) / LEAF_PAGES * LEAF_PAGES)
+#define NDIR ((VM_PAGES + REG_PAGES + CORE_PAGES) / LEAF_PAGES)
 #define NPIECE (REG_PAGES / LEAF_PAGES)
 #define PIECE_HEAP 0xFFu /* piece[]: a heap's (mx__vm_va_take) */
 
@@ -126,6 +131,9 @@ struct vm_space {
   u32 max_frames; /* 0, or the most frames it holds (its mx_vm_config.frames
                      beside another space): above, one of its own pages goes */
   int hist;       /* its refills are counted for each page (mx_vm_refill_hist) */
+  /* its core's fast part as pages (mx__vm_core_split): core_n pages from
+     core_va, whose own frames are from core_f0 (they come back there) */
+  u32 core_va, core_n, core_f0;
 };
 #define MAX_SPACES 6
 /* In the VM's own memory (a kernel's: every process's threads read them),
@@ -219,8 +227,11 @@ _Static_assert(VMF_VM_PAGES == VM_PAGES && (1u << VML_SHIFT) == LEAF_PAGES, "tlb
 _Static_assert(NSEG < PIECE_HEAP, "piece[]");
 
 static u32 page_va(u32 pg) {
+  if (pg >= CORE_PG0)
+    return (pg - CORE_PG0) * PAGE;
   return pg < VM_PAGES ? MX_VM_BASE + pg * PAGE : MX_VM_REGION_BASE + (pg - VM_PAGES) * PAGE;
 }
+static int is_core_pg(u32 pg) { return pg >= CORE_PG0; }
 
 /* What piece[] says of a page of the region: 0 not in use, PIECE_HEAP a
    heap's, else the mapped file's seg + 1 (the pages of its last 2 MiB after
@@ -239,6 +250,8 @@ static u32 piece_of(const struct vm_space *s, u32 pg) {
 static u32 va_page(u32 va) {
   if (va - MX_VM_BASE < vs->npages * PAGE)
     return (va - MX_VM_BASE) >> PAGE_SHIFT;
+  if (va - vs->core_va < vs->core_n * PAGE)
+    return CORE_PG0 + (va >> PAGE_SHIFT);
   u32 pg = VM_PAGES + ((va - MX_VM_REGION_BASE) >> PAGE_SHIFT);
   return va >= MX_VM_REGION_BASE && piece_of(vs, pg) ? pg : ~0u;
 }
@@ -284,6 +297,43 @@ int mx_vm_active(void) { return vm.active; }
 u32 mx_vm_size(void) { return vs->npages * PAGE; }
 
 static u8 *frame_ptr(u32 f) { return vm.frames + f * PAGE; }
+/* The frames of the cores split into pages (mx__vm_core_split): each one's
+   page comes back to it (mx__vm_core_join), so no pinned run or pinned page
+   is put there meanwhile (pin_run, find_run, mx_vm_pin). */
+#define HOME_FRAMES 1024
+static u32 home_bits[HOME_FRAMES / 32];
+static int is_home(u32 f) { return f < HOME_FRAMES && (home_bits[f / 32] >> (f % 32) & 1); }
+static void home_set(u32 f, int on) {
+  if (f < HOME_FRAMES)
+    home_bits[f / 32] = on ? home_bits[f / 32] | 1u << (f % 32) : home_bits[f / 32] & ~(1u << (f % 32));
+}
+static int pin_run(u32 n, u32 align);
+static void vacate(u32 fr, u32 lo, u32 hi);
+static int page_in(u32 f);
+/* A frame, marked taken, that is no split core's own (is_home): a free
+   one, else one whose page moves elsewhere (pin_run, vacate); -1: none.
+   The lock is held. */
+static int frame_out_of_homes(void) {
+  int was = mx_di();
+  for (u32 f = 0; f < vm.nframes; f++)
+    if (!vm.page_of[f] && !is_home(f)) {
+      vm.page_of[f] = FRAME_TAKEN;
+      vm.nfree--;
+      mx_irq_restore(was);
+      return (int)f;
+    }
+  mx_irq_restore(was);
+  int r = pin_run(1, 1);
+  if (r < 0)
+    return -1;
+  if (page_in((u32)r) >= 0)
+    vacate((u32)r, (u32)r, (u32)r + 1);
+  was = mx_di();
+  vm.page_of[r] = FRAME_TAKEN;
+  vm.nfree--;
+  mx_irq_restore(was);
+  return r;
+}
 
 /* frame f is free again: frame_take looks from there. Interrupts off. */
 static inline void frame_freed(u32 f) {
@@ -313,6 +363,7 @@ static struct {
 static int frame_take(void);
 static u32 evict(void);
 static void vm_fatal(const char *what, u32 pg) __attribute__((noreturn));
+static int frame_out_of_homes(void);
 
 /* A block, zeroed, or 0 (every slab full). Thread code with the lock held
    (a frame for it may be another page's: evict), or the VM starting. */
@@ -331,10 +382,12 @@ static void *blk_take(void) {
         return p;
       }
     }
-    int f = room < 0 ? -1 : frame_take();
     mx_irq_restore(was);
     if (room < 0)
       return 0;
+    /* not in a split core's own frame (is_home): pinned there for good, it
+       would keep that core from being whole again (mx__vm_core_join) */
+    int f = frame_out_of_homes();
     u32 fr = f >= 0 ? (u32)f : evict();
     was = mx_di();
     vm.page_of[fr] = FRAME_PINNED;
@@ -1171,6 +1224,9 @@ void mx__vm_space_free(struct vm_space *n) {
       frame_freed(f);
       vm.pinned_frames--;
     }
+  for (u32 i = 0; i < n->core_n; i++) /* its core's own frames: free like the rest */
+    home_set(n->core_f0 + i, 0);
+  n->core_n = 0;
   FOR_PAGES(n, pg) {
     slot_give(SLOT_OF(n, pg));
     if (PINS(n, pg)) /* its program pinned it and ended: not counted any more */
@@ -1325,12 +1381,17 @@ static void copy_frame(u32 to, int from) {
     zero_frame(to);
   else
     __builtin_memcpy(frame_ptr(to), frame_ptr((u32)from), PAGE);
+  /* in memory, not only in the data cache: the DMA reads a page in place
+     (a texture's texels pinned for an upload, a core's packets), and the
+     program wrote it back before it was moved, not again after */
+  mx_dcache_writeback(frame_ptr(to), PAGE);
   code_sync();
 }
 
 /* ---- the exception ------------------------------------------------------------ */
 
 static int to_thread(struct mx__vm_x *x);
+static u32 split_pa(u32 va);
 
 /* Tests (tests/ps2/vm4_exc.c): a break instruction goes to the thread as a
    page fault does, which calls the test's function with the break code
@@ -1446,8 +1507,10 @@ static int to_thread(struct mx__vm_x *x) {
   struct mx__vm_x *f = (struct mx__vm_x *)((sp - VMX_SIZE - 64) & ~63u);
   /* a stack in a core beside (no entries of its own): written through the
      frames' window, as a refill here at EXL = 1 could not come back */
-  u32 pa = mx__core_pa ? mx__core_pa((u32)(uintptr_t)f) : 0;
-  if (pa && mx__core_pa((u32)(uintptr_t)f + VMX_SIZE - 1) == pa + VMX_SIZE - 1)
+  u32 fa = (u32)(uintptr_t)f, pa = split_pa(fa), pe = pa ? split_pa(fa + VMX_SIZE - 1) : 0;
+  if (!pa && mx__core_pa)
+    pa = mx__core_pa(fa), pe = pa ? mx__core_pa(fa + VMX_SIZE - 1) : 0;
+  if (pa && pe == pa + VMX_SIZE - 1)
     *(struct mx__vm_x *)(uintptr_t)(MX_PHYS_WIN + pa) = *x;
   else
     *f = *x;
@@ -2221,7 +2284,7 @@ static void fault_in(u32 pg, int write) {
     if (!busy)
       break;
     busy_wait(); /* another thread reads it */
-    if (pg >= VM_PAGES && !piece_of(s, pg))
+    if (pg >= VM_PAGES && !is_core_pg(pg) && !piece_of(s, pg))
       vm_fatal("a mapped file used after mx_vm_unmap_file", pg);
   }
   if (!flog.buf || flog.space != s) {
@@ -2286,6 +2349,13 @@ void mx__vm_slow(struct mx__vm_x *f) {
   mx__vm_where = 2;
   /* under the lock: another thread may have unmapped the file meanwhile */
   u32 pg = va_page(f->badvaddr);
+  if (pg == ~0u && f->badvaddr - MX_CORE_LO < MX_CORE_HI - MX_CORE_LO) {
+    /* a page of its core's fast part, which is whole again meanwhile
+       (mx__vm_core_join: it is in front): the access again */
+    unlock();
+    mx__vm_where = 3;
+    resume(f);
+  }
   if (pg == ~0u) {
     mx_printf("\nVM: a page fault at %p, in a file that was unmapped meanwhile\n",
               (void *)(uintptr_t)f->badvaddr);
@@ -2406,7 +2476,7 @@ static int find_run(u32 a, u32 n) {
     for (; i < n; i++) {
       int q = page_in(f0 + i);
       struct vm_space *s = q >= 0 ? space_in(f0 + i) : vs;
-      if (vm.page_of[f0 + i] >= FRAME_PINNED ||
+      if (vm.page_of[f0 + i] >= FRAME_PINNED || is_home(f0 + i) ||
           (q >= 0 && PINS(s, q) && (s != vs || (u32)q < a || (u32)q >= a + n)))
         break;
     }
@@ -2415,6 +2485,32 @@ static int find_run(u32 a, u32 n) {
     f0 += i; /* past the pinned one */
   }
   return -1;
+}
+
+/* A page about to be pinned that sits in a core's own frame (is_home):
+   moved to a free frame that is not, if there is one, so that the core can
+   have it back while this one stays pinned. The lock is held. */
+static void off_home(u32 pg) {
+  u32 fr = FRAME_OF(vs, pg) - 1u;
+  if (!FRAME_OF(vs, pg) || !is_home(fr) || (FLAGS(vs, pg) & PG_BUSY))
+    return;
+  int to = frame_out_of_homes();
+  if (to < 0)
+    return;
+  int was = mx_di();
+  unmap(pg);
+  FLAGS(vs, pg) |= PG_BUSY;
+  mx_irq_restore(was);
+  copy_frame((u32)to, (int)fr);
+  was = mx_di();
+  FLAGS(vs, pg) &= (u8)~PG_BUSY;
+  vm.page_of[fr] = 0;
+  vm.nfree++;
+  frame_freed(fr);
+  vm.moves++;
+  frame_give(pg, (u32)to);
+  map(pg, 0);
+  mx_irq_restore(was);
 }
 
 int mx_vm_pin(const void *p, u32 bytes, u32 flags) {
@@ -2465,6 +2561,8 @@ int mx_vm_pin(const void *p, u32 bytes, u32 flags) {
     }
     if (PINS(vs, pg) == 255)
       vm_fatal("mx_vm_pin: pinned 255 times", pg);
+    if (!PINS(vs, pg))
+      off_home(pg);
     int was = mx_di();
     if (!PINS(vs, pg)++)
       vm.st.pinned++;
@@ -2657,7 +2755,7 @@ static int pin_run(u32 n, u32 align) {
     u32 i = 0;
     for (; i < n; i++) {
       u32 f = (u32)f0 + i;
-      if (vm.page_of[f] >= FRAME_PINNED)
+      if (vm.page_of[f] >= FRAME_PINNED || is_home(f))
         break;
       int q = page_in(f);
       struct vm_space *s = q >= 0 ? space_in(f) : vs;
@@ -2734,6 +2832,155 @@ void mx__vm_frames_give(void *p, u32 bytes) {
       vm.pinned_frames--;
     }
   mx_irq_restore(was);
+}
+
+/* ---- a core's fast part as pages (mx OS plan step 6, part 5) ------------------
+
+   While its process is not in front, the fast part of a core (its code and
+   core heap; the interrupt part stays pinned where it is: what runs with
+   interrupts off and what the IOP writes) is pages of the process's space on
+   the frames it has: nothing moves, the pages are its newest (its other
+   pages go first), and the LRU takes them only when the one in front needs
+   frames (written to the swap
+   file: they have no other copy). The frames stay its own (is_home): no
+   pinned run or pinned page goes there, and at mx__vm_core_join each page
+   comes back to its frame, so the core is whole again where it was, its
+   large TLB entries as before. keep: ranges (va pairs) whose pages stay
+   pinned meanwhile (thread stacks: a fault frame is written there at EXL =
+   1; the kernel's records of it). Thread code (the kernel's command
+   thread), the space not the live one. */
+int mx__vm_core_split(struct vm_space *s, u32 va, u32 bytes, u32 phys, const u32 *keep, int nkeep) {
+  u32 n = bytes / PAGE, f0 = (u32)((u8 *)(uintptr_t)(MX_PHYS_WIN + phys) - vm.frames) / PAGE;
+  if (!vm.active || !s || s == &space0 || s == vs || s->core_n || !n || (va | phys) % PAGE ||
+      va + bytes > MX_CORE_HI || f0 + n > vm.nframes || vm.bpp > 1)
+    return -1;
+  irq_check(0x58);
+  lock();
+  for (u32 i = 0; i < n; i++)
+    if (vm.page_of[f0 + i] != FRAME_PINNED) {
+      unlock();
+      return -1;
+    }
+  s->core_va = va, s->core_f0 = f0;
+  for (u32 i = 0; i < n; i++) {
+    u32 pg = CORE_PG0 + va / PAGE + i, f = f0 + i, a = va + i * PAGE;
+    leaf_need(s, pg);
+    int pin = 0;
+    for (int k = 0; k < nkeep; k++)
+      pin |= keep[2 * k] < a + PAGE && keep[2 * k + 1] > a;
+    int was = mx_di();
+    FLAGS(s, pg) = PG_DIRTY; /* no copy anywhere else */
+    vm.page_of[f] = (u16)(pg + 1);
+    vm.frame_space[f] = (u8)s->id;
+    FRAME_OF(s, pg) = (u16)(f + 1);
+    map_s(s, pg, 1);
+    STAMP(s, pg) = F.refills; /* the newest of its pages: its core goes last */
+    if (pin && !PINS(s, pg)++)
+      vm.st.pinned++;
+    vm.pinned_frames--;
+    home_set(f, 1);
+    mx_irq_restore(was);
+  }
+  int was = mx_di();
+  s->core_n = n; /* va_page knows them from here (the space is not live) */
+  mx_irq_restore(was);
+  unlock();
+  return 0;
+}
+
+/* Back in front (before its core is mapped again): each page of the fast
+   part in its own frame, the frames pinned again (the kernel's, as at the
+   core's placing), the pages gone from the space. What is in such a frame
+   now moves elsewhere; a page of another's pinned there meanwhile (it was
+   not moved off: no free frame then) is waited for. Thread code, the space
+   not the live one. */
+void mx__vm_core_join(struct vm_space *s) {
+  if (!vm.active || !s || !s->core_n)
+    return;
+  irq_check(0x59);
+  lock();
+  u32 n = s->core_n, f0 = s->core_f0, pg0 = CORE_PG0 + s->core_va / PAGE, waits = 0;
+  for (u32 i = 0; i < n; i++) {
+    u32 fr = f0 + i, pg = pg0 + i;
+    for (;;) {
+      while (FLAGS(s, pg) & PG_BUSY) { /* the writer has it */
+        unlock();
+        mx_sleep_us(1000);
+        lock();
+      }
+      if (FRAME_OF(s, pg) == fr + 1)
+        break; /* at home */
+      int q = page_in(fr);
+      struct vm_space *o = q >= 0 ? space_in(fr) : 0;
+      if (vm.page_of[fr] == FRAME_TAKEN || vm.page_of[fr] == FRAME_PINNED ||
+          (o && (PINS(o, (u32)q) || (FLAGS(o, (u32)q) & PG_BUSY)))) {
+        unlock(); /* in use for a moment (a transfer, a page on its way) */
+        if (++waits == 1000)
+          mx_printf("VM: a core's own frame %u is held (%s): its page %u waits\n", fr,
+                    vm.page_of[fr] == FRAME_PINNED ? "pinned memory"
+                    : vm.page_of[fr] == FRAME_TAKEN ? "taken"
+                                                     : "a pinned page",
+                    pg - pg0);
+        mx_sleep_us(1000);
+        lock();
+        continue;
+      }
+      if (q >= 0)
+        vacate(fr, f0, f0 + n);
+      int was = mx_di();
+      vm.page_of[fr] = FRAME_TAKEN;
+      vm.nfree--;
+      if (FRAME_OF(s, pg)) { /* moved elsewhere: copied back */
+        u32 from = FRAME_OF(s, pg) - 1u;
+        unmap_s(s, pg);
+        FLAGS(s, pg) |= PG_BUSY;
+        mx_irq_restore(was);
+        copy_frame(fr, (int)from);
+        was = mx_di();
+        FLAGS(s, pg) &= (u8)~PG_BUSY;
+        vm.page_of[from] = 0;
+        vm.nfree++;
+        frame_freed(from);
+        frame_give_s(s, pg, fr);
+        mx_irq_restore(was);
+      } else { /* in the swap file */
+        mx_irq_restore(was);
+        place_s(s, pg, fr, 0, 0);
+      }
+    }
+    int was = mx_di();
+    unmap_s(s, pg);
+    if (PINS(s, pg))
+      vm.st.pinned--;
+    slot_give(SLOT_OF(s, pg));
+    SLOT_OF(s, pg) = 0, FRAME_OF(s, pg) = 0, FLAGS(s, pg) = 0, PINS(s, pg) = 0;
+    vm.page_of[fr] = FRAME_PINNED;
+    vm.frame_space[fr] = 0;
+    vm.pinned_frames++;
+    home_set(fr, 0);
+    mx_irq_restore(was);
+  }
+  int was = mx_di();
+  s->core_n = 0;
+  for (u32 li = pg0 / LEAF_PAGES; li <= (pg0 + n - 1) / LEAF_PAGES; li++)
+    leaf_drop(s, li);
+  mx_irq_restore(was);
+  /* what came back by the CPU's copies is in the data cache: in memory for
+     the DMA (the program's packets, VU microcode, textures in its core,
+     which it does not write back again), and its code not in the
+     instruction cache as the frames' old contents */
+  mx_dcache_flush_all();
+  mx_icache_invalidate_all();
+  unlock();
+}
+
+/* The physical address of va in the live space's split core (a resident
+   page: the pinned ones are), 0 when it is not there */
+static u32 split_pa(u32 va) {
+  u32 pg = va_page(va);
+  if (pg == ~0u || !is_core_pg(pg) || !FRAME_OF(vs, pg) || (FLAGS(vs, pg) & PG_BUSY))
+    return 0;
+  return (u32)(uintptr_t)frame_ptr(FRAME_OF(vs, pg) - 1u) - MX_PHYS_WIN + (va & (PAGE - 1));
 }
 
 /* A free run of the region for npg pages, in whole pieces of 2 MiB: its
@@ -2820,7 +3067,7 @@ static void pager(void *arg) {
          for the page being read, at most */
       for (u32 pg = first_page(p), b = last_page(p, bytes); pg <= b; pg++) {
         lock();
-        if (pg >= VM_PAGES && !piece_of(vs, pg)) { /* its file was unmapped meanwhile */
+        if (pg >= VM_PAGES && !is_core_pg(pg) && !piece_of(vs, pg)) { /* its file was unmapped meanwhile */
           unlock();
           break;
         }

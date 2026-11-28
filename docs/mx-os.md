@@ -282,7 +282,10 @@ Retail PS2s have 32 MiB; never count on more.
     end and exit status, `mx_proc_kill` to end it. `mx_proc_events` (version 15) sends the
     kernel's events, such as that end, as messages to a port of yours. A program that waits in the
     background (a service, a shell beside a game) asks only for the hints it uses
-    (`mx_proc_event_mask`, version 52), so that nothing else wakes it. `mx_log_read` (version
+    (`mx_proc_event_mask`, version 52), so that nothing else wakes it. While a program is not in front
+    (it waits, runs beside, or is paused) its core's fast part is pages the program in front may
+    have (version 53): it does its IOP transfers into the interrupt part, pinned memory or VM,
+    not into the fast part (`MX_FAST_*`, the core heap). `mx_log_read` (version
     16) reads every process's `mx_printf` output. A system app with an IOP module of its own
     (rule 3 is for games) gets what the module sends with `sceSifSendCmd` as messages:
     `mx_iop_channel` (version 17).

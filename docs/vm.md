@@ -76,9 +76,16 @@ virtual memory at 0x0800_0000, in 32 KiB pages held in the physical memory left 
 ### The core's two parts
 
 Since kernel version 38 (2026-11-17, mx OS plan step 6, part 2) a program's core is laid out in
-two parts, so that the kernel can later treat them apart: the fast part to be split into
-pages while the program is not in front, the interrupt part to be back before one of its
-threads runs. Nothing is treated apart yet; the kernel knows the border and counts both.
+two parts, so that the kernel can treat them apart. Since 2026-11-28 (kernel version 53, mx OS
+plan step 6, part 5) the fast part is pages of the program's space while the program is not in
+front (it waits, runs beside, or is paused at the home button): the frames it has, nothing moved,
+as its newest pages (its other pages go first), which the pager takes only when the program in front needs frames (to the swap
+file); its thread stacks and the kernel's record of it stay pinned. When it is in front again,
+each page comes back to its own frame and the core is whole as before, with the same large TLB
+entries. The interrupt part stays where it is, pinned: what runs with interrupts off and what
+the IOP writes (SIF answers, the sound's status) is there. So a program beside or waiting does
+no DMA into its fast part: its buffers for the IOP are in the interrupt part, pinned memory or
+VM (pinned for the transfer).
 
 * The interrupt part, from 0x10_0000 (segment `text`): crt0, the libraries' objects that run
   with interrupts off or before the VM is on (the list in `ee/ld/maxsdk-vm.ld`) with their

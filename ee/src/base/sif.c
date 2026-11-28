@@ -228,6 +228,11 @@ static struct {
 static u32 dbg_rx[32][3];
 static u32 dbg_rx_n;
 
+/* A kernel's (mx OS plan step 6): the thread of sleeper i, which waits for
+   an answer the IOP writes into its memory; 0 for none (or the drain's). i
+   from 0, below 8 (NSLEEP). */
+int mx__sif_sleeper_tid(int i) { return i >= 0 && i < NSLEEP && sleepers[i] ? sleeper_tid[i] : 0; }
+
 static void wake_sleepers(void) {
   for (int i = 0; i < NSLEEP; i++) {
     struct mx_sif_client *c = sleepers[i];

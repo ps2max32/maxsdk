@@ -3,7 +3,8 @@
    front). This program starts itself as a child, which is in front, takes
    512 KiB of pinned memory, writes 1 MiB of VM and sleeps a second; the
    parent, beside it, reads the table meanwhile and prints it: the kernel,
-   itself (not in front, with its core), the child (in front, with at least
+   itself (not in front: its core's interrupt part, the fast part as
+   pages), the child (in front, with at least
    those frames), and whatever else runs (the host link's service, a shell).
    Then the child takes all the pinned memory it can get and prints how
    much. The numbers are the step's starting point: what is not in front
@@ -77,8 +78,12 @@ int main(int argc, char **argv) {
               m[i].pinned, m[i].paged);
     /* its core in two parts (kernel version 38): an interrupt part, and a
        fast part with the code (MX_VM_TEXT=core) and the core heap */
-    if (m[i].id == id || m[i].id == self)
+    if (m[i].id == id)
       CHECK(m[i].fast >= 1 && m[i].fast < m[i].core);
+    /* not in front (mx OS plan step 6, part 5): its fast part is pages
+       (counted in paged), its core only the interrupt part */
+    if (m[i].id == self)
+      CHECK(m[i].fast == 0 && m[i].paged >= 4);
     if (m[i].id)
       held += m[i].core + m[i].pinned;
     if (m[i].id && m[i].state != MX_PROC_FRONT)

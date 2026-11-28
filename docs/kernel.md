@@ -399,6 +399,50 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 53 (2026-11-28, mx OS plan step 6, part 5): the fast part of a program's core is pages
+while the program is not in front (docs/vm.md, "The core's two parts"). The kernel splits it once
+the next program's VM space is the live one (that one's `kvm_init`, or at the home button's
+switch after the switch: the paused one's TLB entries are gone then), and joins it again before
+the program's core is mapped and its records and state are read (`exec_unpark`,
+`exec_front_switch`); `apps/mxos/ee/exec.c`'s `core_split`/`core_join`, maxsdk's
+`mx__vm_core_split`/`mx__vm_core_join`.
+- In the VM's tables the core's addresses are a third range after the window and the region
+  (`CORE_PG0`, 1024 pages), used only for a space whose core is split; they are stamped as
+  its newest pages (user, 2026-11-28), so the LRU takes its other pages first and the core last; a refill or fault there
+  is the VM's ordinary one (the C path: tlb.S knows only the window and the region). The
+  interrupt part is still refilled linearly (`mx__core_pa`, now below `split_va`).
+- The frames stay the core's (`home_bits`): `pin_run` and `find_run` put no pinned run there, and
+  `mx_vm_pin` moves a page out of such a frame before it pins it. At the join a page in the
+  frame moves elsewhere, a page of the core elsewhere is copied back, one in the swap file is
+  read into it. A fault of the program that waited for the VM's lock while the join ran is
+  taken again (`mx__vm_slow`).
+- Kept pinned meanwhile: the program's thread stacks (`ksched_proc_stacks`: the VM writes a
+  fault's registers there at EXL = 1) and the kernel's record of it (exec.c's park record and
+  end.c's, at the start of its block); before the split the kernel waits up to 1 s for its SIF
+  calls (`mx__sif_sleeper_tid`), whose answers the IOP writes where the buffer is.
+- `mx_proc_memory` gives such a process's core as its interrupt part (fast 0); its fast part's
+  frames are in paged while resident.
+- Found on the PS2 (SCPH-90006, Quake 3 from the shell, home and back): the leaves' frames
+  (`blk_take`) and a page pinned without a free frame came to lie in a split core's own frames,
+  pinned for good, and the shell's join waited for ever at the home button: both now take a
+  frame out of the cores' (`frame_out_of_homes`: a free one, else one whose page moves). After a
+  join the data cache is written back and the instruction cache invalidated, and `copy_frame`
+  writes its frame back: the program's DMA (packets, VU microcode, texels pinned for an upload)
+  reads memory, which held the frames' old contents (the game came back without textures,
+  then black). The join waits are logged after a second ("a core's own frame ... is held").
+  The joins there took 52-119 us (nothing had moved). Still seen, as on version 52 (the
+  graphics' handover, not the memory): textures of the game noisy after a second home and
+  back, and the kernel's text over the top of the shell after the game's end.
+- `tests/ps2/k94_coreout.c` (with a swap file): the parent's 256 KiB of `MX_FAST_BSS` with a
+  pattern, a child in front that touches 31 MiB of VM; the parent's fast part went to the swap
+  file (3 pages resident at the least), it read it back beside with no word wrong, and it was
+  whole again (5.6 ms) in front (PCSX2). `k69_procmem`: the processes beside held 15 frames
+  resident (the parent's interrupt part 11, the service's 4), were 36.
+- Not done (decided 2026-11-28): the interrupt part leaving too (every DMA into a program would
+  have to pin its pages), and the SIF handler's write of a client's words through its virtual
+  address (`sif.c`'s CMD_RPC_END): a process beside that waits for an RPC has its client written
+  in the front's space. No process beside makes such calls today.
+
 Version 52 (2026-11-28, mx OS plan step 6): a process beside is not woken for what it does not
 use. `proc_event_mask` (`mx_proc_event_mask`, `<mx/proc.h>`): which of the hints (DEVICE, NOTIFY,
 PAD, SETTING, NET; `kmsg_post_all`) come to the caller's event port, a bit `MX_EVENT_BIT(type)`

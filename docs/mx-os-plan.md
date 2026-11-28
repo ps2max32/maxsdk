@@ -1074,8 +1074,12 @@ through the one LRU when the game needs the frames. No call hands main memory ov
     so a refill reads nothing).
     The entries are done (2026-11-27, kernel.md, "part 5, its first half"): a side's core is
     reached by 32 KiB refills from the VM's ring, which leave the TLB when the kernel switches
-    away from it; the program in front has all 8 core entries. Its frames stay pinned: giving
-    them to the pager (split and joined, part 5's second half, and part 6) is next.
+    away from it; the program in front has all 8 core entries. The fast part's frames to the
+    pager (part 5's second half): done 2026-11-28, kernel version 53 (kernel.md): split into
+    pages when it leaves the front, whole again in its own frames when it is back. Beside
+    k69's child the processes not in front hold 15 frames resident (were 36), its interrupt
+    part each. The interrupt part leaving (part 6) is not done: every DMA into a program would
+    have to pin its pages (user, 2026-11-28: first the fast part).
 - What wakes those beside (kernel version 52, 2026-11-28): the host link's service read the
   log (every piece of every process's output) and got every hint; it ran 48 times beside k69's
   child in about 1.5 s (SCPH-90006). With `mx_proc_event_mask` (the service: none, the shell:
