@@ -88,6 +88,7 @@ int mx_proc_front(int id) {
   return after(CALLV(24, proc_front, (id)), d);
 }
 int mx_proc_events(int port) { return CALLV(15, proc_events, (port)); }
+int mx_proc_event_mask(u32 hints) { return CALLV(52, proc_event_mask, (hints)); }
 int mx_log_read(u32 *pos, void *buf, u32 max, int *proc, int wait) {
   return CALLV(16, log_read, (pos, buf, max, proc, wait));
 }

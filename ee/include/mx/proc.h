@@ -119,6 +119,13 @@ struct mx_event {
   u32 pad;
 };
 int mx_proc_events(int port);
+/* Kernel version 52: of the hints (DEVICE, NOTIFY, PAD, SETTING, NET),
+   only those in hints come to this process's event port from now on, a
+   bit (MX_EVENT_BIT) each; END and HOME always come. A process that waits
+   beside another (a service, the shell beside a game) is then not woken
+   for what it does not use. 0, or -1 without an event port. */
+#define MX_EVENT_BIT(t) (1u << (t))
+int mx_proc_event_mask(u32 hints);
 
 /* Kernel version 18: this program (its core at a run of its own, without
    VM: MX_CORE_HEAP) becomes a service: it stays beside every program in

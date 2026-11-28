@@ -1,6 +1,6 @@
 /* The settings store (kernel version 27, <mx/setting.h>).
      as the kernel's shell: k52_settings.elf set     (status 0: get, set, remove,
-       list, the event, the limits; leaves test.k52.keep = "kept" and waits for
+       list, the event and its mask, the limits; leaves test.k52.keep = "kept" and waits for
        the kernel to write the file)
      as the kernel's shell: k52_settings.elf check   (status 0: after a new
        boot of the kernel, test.k52.keep read back from the file; removed)
@@ -123,6 +123,19 @@ int main(int argc, char **argv) {
   CHECK_EQ(mx_setting_get("test.k52", v, sizeof v), -1);
   CHECK_EQ(mx_setting_list(seq0 + 1, s, 4), 1);
   CHECK(!strcmp(s[0].key, "test.k52") && !s[0].value[0]);
+  CHECK_EQ(event(port, &seq), MX_EVENT_SETTING);
+
+  /* kernel version 52: a mask without SETTING brings no event; with it
+     again the next one is the second change's */
+  CHECK_EQ(mx_proc_event_mask(MX_EVENT_BIT(MX_EVENT_DEVICE)), 0);
+  CHECK_EQ(mx_setting_set("test.k52", "masked"), 0);
+  u32 masked = mx_setting_seq();
+  mx_sleep_us(100000);
+  CHECK_EQ(mx_proc_event_mask(~0u), 0);
+  CHECK_EQ(mx_setting_set("test.k52", "seen"), 0);
+  CHECK_EQ(event(port, &seq), MX_EVENT_SETTING);
+  CHECK_EQ(seq, masked + 1);
+  CHECK_EQ(mx_setting_set("test.k52", 0), 0);
   CHECK_EQ(event(port, &seq), MX_EVENT_SETTING);
 
   /* the limits */

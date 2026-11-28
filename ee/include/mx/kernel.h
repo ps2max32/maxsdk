@@ -21,7 +21,7 @@
 #include <mx/vm.h>
 
 #define MX_KERNEL_MAGIC 0x4c4e524bu /* "KRNL" */
-#define MX_KERNEL_VERSION 51
+#define MX_KERNEL_VERSION 52
 /* the PT_NOTE of a libmxk program (src/base/kstubs.c): name "MXK", this type,
    the version, the address of its mx__core_off */
 #define MXK_NOTE_TYPE 1
@@ -330,6 +330,8 @@ struct mxk_services {
   int (*vm_clean)(void);
   /* version 48: is the caller's process in front (the sound is its: snd.c) */
   int (*proc_in_front)(void);
+  /* version 52: which hints of the kernel's events the caller gets (<mx/proc.h>) */
+  int (*proc_event_mask)(u32 hints);
 };
 int mx__iop_write_phys(u32 iop, u32 src, u32 size);
 /* the kernel's own writer of the CRTC timing, used by mx_video_set in it

@@ -1014,16 +1014,25 @@ through the one LRU when the game needs the frames. No call hands main memory ov
      - Showing a picture stays a handler of the process in front. The kernel showing it
        (a program says "show this buffer at the next vblank") is a possible later step;
        hires mode shows by a timer inside the frame and keeps its own handler either way.
-  5. The fast part as a region with two states: joined (its frames in place, large entries,
-     while in front) and split (the same frames as 32 KiB pages of its address space, for the
-     pager). Buffers the IOP writes are pinned while the transfer runs, as any page.
-  6. The interrupt part of a process that is not in front leaves too. It has no handlers
-     then, so nothing of it runs with interrupts off from an interrupt; before one of its
-     threads runs, the kernel has the part back: the thread is ready but waits for memory,
-     the pager reads, then it runs (the switch itself, often inside an interrupt, cannot
-     read). Only when the frames are needed: a swap file on USB reads about 1 MiB a second,
-     so a shell whose core left answers the home button a second late. A program chooses
-     what it keeps for that.
+  5. Rewritten 2026-11-28 (user: as Linux and a game OS do it, and no more complex than
+     needed): a pin is a flag of a page that holds only while its process is in front. The
+     core's addresses get tables in the process's space, 32 KiB pages on the frames they have.
+     When the process leaves the front, the pins of its core and pinned heaps stop holding
+     (nothing moved, nothing copied); the one LRU takes the frames only when the program in
+     front needs them (`pin_run`/`vacate` already move pages out of a run's way, to free
+     frames or the swap file). When it comes in front again (the command thread, which can
+     wait), each page that left comes back to its own frame (what is there now goes
+     elsewhere), the pins hold again and its large entries are the same as before
+     (`tlb_core_map`). No joining into a new run. Buffers of an IOP transfer stay pinned
+     while it runs, as any page.
+  6. Rewritten 2026-11-28: no pager thread and no "wake set". A slow fault runs on the
+     faulting thread's own stack (a VM stack is refused already), as Linux's runs on a
+     kernel stack that is always there: so a process's thread stacks stay resident beside,
+     and the rest of it is paged like any memory. The kernel's copy of a side's state goes to
+     kernel memory (its `__proc_*`, about 4 KiB, not all of the program data, 87 KiB), so a
+     switch touches nothing that can be out. A thread beside that wakes (a host command, the
+     home button) faults its pages in, as on Linux. Without a swap file nothing more: only
+     clean pages leave.
   7. Regions a program names beside its core (sections at a page size's multiple, a heap, a
      mapped file), through the same.
   8. Only if a program then still refills much in spread data: joining what the refill count
@@ -1065,6 +1074,12 @@ through the one LRU when the game needs the frames. No call hands main memory ov
     reached by 32 KiB refills from the VM's ring, which leave the TLB when the kernel switches
     away from it; the program in front has all 8 core entries. Its frames stay pinned: giving
     them to the pager (split and joined, part 5's second half, and part 6) is next.
+- What wakes those beside (kernel version 52, 2026-11-28): the host link's service read the
+  log (every piece of every process's output) and got every hint; it ran 48 times beside k69's
+  child in about 1.5 s (SCPH-90006). With `mx_proc_event_mask` (the service: none, the shell:
+  DEVICE, NOTIFY, SETTING) and no log reader: 0 times (PCSX2). The kernel's log says per
+  process "ran N times" beside. `k69_procmem` takes all the pinned memory it can in front: 27648
+  KiB with the service and k69's parent beside (SCPH-90006, 991 frames).
 - A test that says, with a game in front, how many frames each other process and the kernel
   keep pinned. The number is written down with each step; the aim is the kernel's memory and
   a few pages for each process.

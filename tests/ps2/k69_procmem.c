@@ -5,8 +5,9 @@
    parent, beside it, reads the table meanwhile and prints it: the kernel,
    itself (not in front, with its core), the child (in front, with at least
    those frames), and whatever else runs (the host link's service, a shell).
-   The numbers are the step's starting point: what is not in front should
-   keep little.
+   Then the child takes all the pinned memory it can get and prints how
+   much. The numbers are the step's starting point: what is not in front
+   should keep little.
      k69_procmem.elf     (status 0 expected) */
 #include "t.h"
 #include <mx/kernel.h>
@@ -31,7 +32,23 @@ int main(int argc, char **argv) {
     for (u32 i = 0; i < (512u << 10); i += 4096)
       p[i] = (u8)i;
     mx_sleep_us(1000000);
-    return 5;
+    /* then all it can get pinned, 256 KiB at a time, until 16 frames are left (mx OS plan step 6:
+       what the processes beside leave the one in front), given back before
+       it prints, so nothing beside finds the pool empty */
+    static void *got[128];
+    u32 k = 0;
+    struct mx_vm_stats v;
+    for (; k < 128; k++) {
+      mx_vm_stats(&v);
+      if (v.free_frames < 16) /* a few left for faults (without a swap file, a fault then is fatal) */
+        break;
+      if (!(got[k] = mx_dma_alloc(256 << 10)))
+        break;
+    }
+    for (u32 i = 0; i < k; i++)
+      mx_dma_free(got[i]);
+    mx_printf("k69: in front it got %u KiB more pinned\n", k * 256);
+    return k >= 8 ? 5 : 7;
   }
   CHECK(mx__kernel && mx__kernel->version >= 38);
   static char args[256];

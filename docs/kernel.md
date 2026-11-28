@@ -399,6 +399,21 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 52 (2026-11-28, mx OS plan step 6): a process beside is not woken for what it does not
+use. `proc_event_mask` (`mx_proc_event_mask`, `<mx/proc.h>`): which of the hints (DEVICE, NOTIFY,
+PAD, SETTING, NET; `kmsg_post_all`) come to the caller's event port, a bit `MX_EVENT_BIT(type)`
+each, all of them until it is called; END and HOME, meant for it alone, always come. The host
+link's service asks for none and no longer reads the log (it woke for every piece of every
+process's output, a game's too): beside a program it runs only for a host command, a request or
+a program's end. The shell asks for DEVICE, NOTIFY and SETTING. The kernel's log counts how often
+each process ran beside ("ran N times", at each program's start and end; `kproc_side_runs`).
+`tests/ps2/k69_procmem.c` now also takes all the pinned memory it can get in front, and
+`k52_settings.c` checks the mask. On a SCPH-90006 (kernel from RAM, the card's older service):
+the service ran 48 times beside k69's child in about 1.5 s; with the new service on PCSX2, 0.
+Fixed with it: on PCSX2 (`tlb_emu`), `tlb_emu_hide` hides every valid entry of the core slots,
+not only the live ASID's: while the kernel starts a program its entries there are already the
+new one's, and a side that ran then (the service) ran in the new program's core and crashed.
+
 Fixed under version 51 (2026-11-27): the plan counts only the entries left. The programs
 waiting or beside (the service, a shell that started a program) keep their cores' entries,
 and a core planned for all 8 could not be mapped: the shell's start of Quake 3's CONVERT.ELF
@@ -763,7 +778,7 @@ kept out of the kernel); on the PS2 such a build also starts the test as its she
 there with the frame pipeline, about 5 s a step to watch the mode switches on a TV.
 
 Version 15: `proc_events` (`mx_proc_events`): the kernel's events to a port of the process
-(`kmsg.c`; up to 4 processes have one). An event is a message without a sender (`from` 0):
+(`kmsg.c`; up to 4 processes have one). Which hints come: `mx_proc_event_mask` (version 52). An event is a message without a sender (`from` 0):
 the kernel puts it in a free slot without waiting (`kmsg_post`, from the command thread; it
 is dropped when all slots are taken) and the slot is free again once received, no reply
 wanted. The first: `MX_EVENT_END`, a program it started ended (its process and exit status),

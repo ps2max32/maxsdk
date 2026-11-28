@@ -280,7 +280,9 @@ Retail PS2s have 32 MiB; never count on more.
     its interrupt handlers do not run and its timers fire only when it is in front again.
     `mx_proc_spawn` (version 14) starts it without a waiting thread: `mx_proc_wait` for its
     end and exit status, `mx_proc_kill` to end it. `mx_proc_events` (version 15) sends the
-    kernel's events, such as that end, as messages to a port of yours. `mx_log_read` (version
+    kernel's events, such as that end, as messages to a port of yours. A program that waits in the
+    background (a service, a shell beside a game) asks only for the hints it uses
+    (`mx_proc_event_mask`, version 52), so that nothing else wakes it. `mx_log_read` (version
     16) reads every process's `mx_printf` output. A system app with an IOP module of its own
     (rule 3 is for games) gets what the module sends with `sceSifSendCmd` as messages:
     `mx_iop_channel` (version 17).
