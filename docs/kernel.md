@@ -414,6 +414,17 @@ Fixed with it: on PCSX2 (`tlb_emu`), `tlb_emu_hide` hides every valid entry of t
 not only the live ASID's: while the kernel starts a program its entries there are already the
 new one's, and a side that ran then (the service) ran in the new program's core and crashed.
 
+Also under version 52 (2026-11-28, mx OS plan step 6, step 3 of its plan of that day): what a
+switch to or from a process beside reads and writes is in the kernel's memory, nothing in the
+process's own: its record (`apps/mxos/ee/kproc.c`'s `side_mem`, 4 of them, about 19 KiB of the
+kernel's bss) with its ASID, its VU0 registers and its part of the kernel's state (resident.ld's
+`__proc_*`, 3.2 KiB; at most 4 KiB, which the link checks). Before, the record and that part were
+in the process's core heap, reached through `MX_PHYS_WIN`. Its whole copy of the kernel's state
+stays in its core heap; its own part goes back into it when it leaves the sides (in front again,
+`end_proc_put`), in the command thread. With this, a side's core can be paged (the plan's step 4)
+without the switch at interrupt level touching it. The host link's service has a main stack of 16
+KiB (was 128): a process's stacks stay resident beside.
+
 Fixed under version 51 (2026-11-27): the plan counts only the entries left. The programs
 waiting or beside (the service, a shell that started a program) keep their cores' entries,
 and a core planned for all 8 could not be mapped: the shell's start of Quake 3's CONVERT.ELF

@@ -1030,7 +1030,9 @@ through the one LRU when the game needs the frames. No call hands main memory ov
      kernel stack that is always there: so a process's thread stacks stay resident beside,
      and the rest of it is paged like any memory. The kernel's copy of a side's state goes to
      kernel memory (its `__proc_*`, about 4 KiB, not all of the program data, 87 KiB), so a
-     switch touches nothing that can be out. A thread beside that wakes (a host command, the
+     switch touches nothing that can be out: done 2026-11-28 (kernel.md, "Also under version
+     52"), with the side's record (ASID, VU0 registers). The host link's main stack is 16 KiB;
+     the shell's (128 KiB, libgl on its main thread) is to be measured before it shrinks. A thread beside that wakes (a host command, the
      home button) faults its pages in, as on Linux. Without a swap file nothing more: only
      clean pages leave.
   7. Regions a program names beside its core (sections at a page size's multiple, a heap, a
@@ -1077,7 +1079,8 @@ through the one LRU when the game needs the frames. No call hands main memory ov
 - What wakes those beside (kernel version 52, 2026-11-28): the host link's service read the
   log (every piece of every process's output) and got every hint; it ran 48 times beside k69's
   child in about 1.5 s (SCPH-90006). With `mx_proc_event_mask` (the service: none, the shell:
-  DEVICE, NOTIFY, SETTING) and no log reader: 0 times (PCSX2). The kernel's log says per
+  DEVICE, NOTIFY, SETTING) and no log reader: 0 times (PCSX2, and SCPH-90006 with kernel 52 and
+  the new service on its card). The kernel's log says per
   process "ran N times" beside. `k69_procmem` takes all the pinned memory it can in front: 27648
   KiB with the service and k69's parent beside (SCPH-90006, 991 frames).
 - A test that says, with a game in front, how many frames each other process and the kernel
