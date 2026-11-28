@@ -399,6 +399,15 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+The bundle (2026-11-28, no new version: a build): `make -C apps/mxos bundle` puts the IOP
+modules into the kernel's ELF (the Makefile's `bundle.S`, `.incbin` of each, and `bundle.ld`,
+resident.ld with a third segment at `BUNDLE_AT` 0x01400000); `-DMXOS_BUNDLE` reads them from that
+table (`mx_bundle`) in place of `mc0:/MXOS/*.irx`, once (`bundle_read`, kept over restarts: a second
+set-up of the IOP is refused with a message), trusts argv[0]'s directory for its settings, and
+renames a loader's `mass:` to `usb0:` after its drivers are loaded. Tried on a SCPH-90006 started
+by the standalone mxlink (a loader on the BIOS, as wLaunchELF): the modules from the ELF, the swap
+file and the shell from usb0, k69, k57 and k92 pass. docs/mx-os.md, "mx OS itself on a USB stick".
+
 Version 53 (2026-11-28, mx OS plan step 6, part 5): the fast part of a program's core is pages
 while the program is not in front (docs/vm.md, "The core's two parts"). The kernel splits it once
 the next program's VM space is the live one (that one's `kvm_init`, or at the home button's

@@ -421,6 +421,28 @@ page in the shell switches it. The store shows the versions on the game's page, 
 ones it has (apps/mxstore `docs/index-format.md`). Games that share a data directory share its
 versions.
 
+### mx OS itself on a USB stick (make bundle)
+
+A release of mx OS without a memory card: the kernel, the shell and the store on a stick, all
+else from the store. A loader the user has (wLaunchELF, PS2BBL, OPL's apps: legacy standalone
+loaders) starts `mass:/PS2MAX/MXOS/MXKERNEL.ELF`. That kernel is `make -C apps/mxos bundle`
+(`build/apps/mxos-bundle/MXKERNEL.ELF`): its IOP modules are in its ELF, a segment of their own
+at 0x01400000 below the kernel, which the loader loads with it; the kernel loads them at its boot,
+once (the VM takes that memory after it). No IOP reset after that: an IOP that would have to be
+set up again (a program that loaded modules or reset the IOP, a restart without the IOP) stops
+the kernel with a message, and the console is switched off and on. Its directory is its argv[0]'s
+(`mass:` is `usb0:` once its own drivers are there), with its settings.
+
+```
+usb0:/PS2MAX/MXOS/MXKERNEL.ELF   (the bundle)
+usb0:/PS2MAX/MXOS/SETTINGS.DAT   (system.root, shell.path=MXSHELL/MXSHELL.ELF; written by the kernel)
+usb0:/PS2MAX/MXSHELL/            MXSHELL.ELF, GAME.INI
+usb0:/PS2MAX/MXSTORE/            MXSTORE.ELF, GAME.INI
+```
+
+The release's names are all upper case (FAT and exFAT find them in any case: the shell's
+`game.ini`, the store's `mxshell/`).
+
 ## Testing a port
 
 - Without the PC: start it from the shell. A test with `ps2client` connected can hide `host:` use:
