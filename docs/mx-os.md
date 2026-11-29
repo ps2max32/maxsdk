@@ -107,7 +107,7 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   of its own) is not started.
 - The system folder (kernel version 47): the setting `system.root` names the folder MXOS's
   files are in, on any device: `usb0:/PS2MAX`, `ata0:/PS2MAX`, `mx4sio0:/PS2MAX`. One setting
-  moves all of them: `shell.path` and `swap.path` without a device (`mxshell/MXSHELL.ELF`) are
+  moves all of them: `shell.path` and `swap.path` without a device (`MXSHELL/MXSHELL.ELF`) are
   in it, and programs that install or keep files (the store) put them there
   (`mx_setting_get("system.root")`). The memory card holds only the kernel, its modules and
   the settings. Without the setting the kernel takes the first of `usb0:/PS2MAX`,
@@ -436,12 +436,12 @@ the kernel with a message, and the console is switched off and on. Its directory
 ```
 usb0:/PS2MAX/MXOS/MXKERNEL.ELF   (the bundle)
 usb0:/PS2MAX/MXOS/SETTINGS.DAT   (system.root, shell.path=MXSHELL/MXSHELL.ELF; written by the kernel)
-usb0:/PS2MAX/MXSHELL/            MXSHELL.ELF, GAME.INI
-usb0:/PS2MAX/MXSTORE/            MXSTORE.ELF, GAME.INI
+usb0:/PS2MAX/MXSHELL/            MXSHELL.ELF, game.ini
+usb0:/PS2MAX/MXSTORE/            MXSTORE.ELF, game.ini
 ```
 
-The release's names are all upper case (FAT and exFAT find them in any case: the shell's
-`game.ini`, the store's `mxshell/`).
+mx OS's own folders and ELFs are in capitals (the store installs its packages `mxshell` and
+`mxstore` there too); all else as before.
 
 ## Testing a port
 
