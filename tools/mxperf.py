@@ -312,8 +312,12 @@ def cmd_info(perf, args):
     dur = (perf.count_stop - perf.count_start) / perf.cpu_hz if perf.cpu_hz else 0
     print("kernel %d, %s, buffer %d KiB, %.3f s" %
           (perf.kernel_version, flag_text(perf.flags), perf.buf_bytes // 1024, dur))
-    for c in perf.active():
+    for c in (0, 1):
         n = sum(1 for s in perf.samples if (s[2] >> 8) & 1 == c)
+        if c not in perf.active():
+            if n:
+                print("PCR%d: counts nothing, but %d samples say PCR%d (left out)" % (c, n, c))
+            continue
         print("PCR%d: %-18s period %-7d samples %-7d dropped %-6d ~%d events" %
               (c, perf.event(c), perf.period(c), n, perf.dropped[c], n * perf.period(c)))
     if perf.flags & F_JITTER:
@@ -328,7 +332,10 @@ def cmd_info(perf, args):
 def counted(perf, key):
     """Count samples per key(sample) and counter: {key: [n0, n1]}."""
     table = {}
+    active = perf.active()
     for s in perf.samples:
+        if (s[2] >> 8) & 1 not in active:
+            continue
         k = key(s)
         if k is None:
             continue
@@ -487,6 +494,9 @@ def cmd_profgen(perf, args):
             key = locs[i] + (f[i - 1]["FunctionName"],)
             node = node.callees.setdefault(key, FuncProfile(f[i - 1]["FunctionName"]))
         node.body[locs[0]] = node.body.get(locs[0], 0) + 1
+    if not funcs:
+        sys.exit("mxperf: none of the %d samples has a source line: build with "
+                 "-gline-tables-only -fdebug-info-for-profiling; no profile written" % lost)
     out = []
     for fp in sorted(funcs.values(), key=lambda fp: -fp.total()):
         # No branch records: estimate the entries from the lowest line.
