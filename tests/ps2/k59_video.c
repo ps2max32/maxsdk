@@ -1,6 +1,7 @@
 /* The video settings (kernel version 31, <mx/screen.h>).
      k59_video.elf          (status 0) the screens of made-up settings: the
-       fills of 1080i, what mx_screen_pick chooses in stretch and native
+       fills of 1080i, what mx_screen_pick chooses in stretch and native,
+       mx_screen_style for every mode and mx_screen_modes in stretch
      as the kernel's shell: k59_video.elf trial   (status 0) also: video.mode
        1080i not confirmed goes back to the region's mode after 15 s; 720p
        confirmed stays; mx_gs_init(640, 448) then sets 720p, the picture at
@@ -35,6 +36,55 @@ static int rgb_get(const char *key, char *value, u32 size) {
     return 0;
   mx_snprintf(value, size, "%s", v);
   return (int)strlen(v);
+}
+
+/* made-up settings: beam racing off, 16-bit, deflicker on */
+static int style_get(const char *key, char *value, u32 size) {
+  const char *v = !strcmp(key, "video.beam")        ? "0"
+                  : !strcmp(key, "video.depth")     ? "16"
+                  : !strcmp(key, "video.deflicker") ? "on"
+                                                    : 0;
+  if (!v)
+    return 0;
+  mx_snprintf(value, size, "%s", v);
+  return (int)strlen(v);
+}
+
+/* mx_screen_style for every mode against the shell's rules (video_apply):
+   soft = 480i/576i and deflicker; beam = video.beam and not soft; rgb24 =
+   beam and depth 32 */
+static void styles(void) {
+  struct mx_screen_conf c;
+  mx_screen_conf_from(&c, 0); /* no settings: the defaults */
+  CHECK(c.beam && c.depth24 && !c.deflicker);
+  mx_screen_conf_from(&c, style_get);
+  CHECK(!c.beam && !c.depth24 && c.deflicker);
+  int checked = 0;
+  for (u32 beam = 0; beam < 2; beam++)
+    for (u32 d24 = 0; d24 < 2; d24++)
+      for (u32 dfl = 0; dfl < 2; dfl++)
+        for (u32 m = 1; m < MX_SCREEN_MODES; m++) {
+          memset(&c, 0, sizeof c);
+          c.beam = (u8)beam, c.depth24 = (u8)d24, c.deflicker = (u8)dfl;
+          struct mx_screen_style st;
+          mx_screen_style(&c, m, &st);
+          int laced_sd = m == MX_SCREEN_480I || m == MX_SCREEN_576I;
+          int soft = laced_sd && dfl, b = beam && !soft;
+          CHECK_EQ(st.deflicker, soft);
+          CHECK_EQ(st.beam, b);
+          CHECK_EQ(st.rgb24, b && d24);
+          checked++;
+        }
+  mx_printf("k59: mx_screen_style: %d cases\n", checked);
+  /* the user's choice in a program: video.allowed also in stretch; a
+     program's own pick keeps to video.mode there */
+  memset(&c, 0, sizeof c);
+  c.mode = MX_SCREEN_1080I;
+  c.allowed = 1u << MX_SCREEN_480I | 1u << MX_SCREEN_480P | 1u << MX_SCREEN_1080I;
+  CHECK_EQ(mx_screen_modes(&c), c.allowed);
+  struct mx_screen s;
+  CHECK_EQ(mx_screen_pick(&c, 640, 448, 1299, MX_SCREEN_EXACT, &s), 0);
+  CHECK_EQ(s.mode, MX_SCREEN_1080I);
 }
 
 static void made_up(void) {
@@ -200,6 +250,7 @@ int main(int argc, char **argv) {
   }
   mx_printf("k59: kernel version %u\n", mx__kernel ? mx__kernel->version : 0);
   made_up();
+  styles();
   if (argc > 1 && !strcmp(argv[1], "trial"))
     trial();
   return t_done("k59");

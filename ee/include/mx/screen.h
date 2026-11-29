@@ -11,7 +11,10 @@
      video.out       component (default) or rgb (SCART RGB, composite,
                      S-video: 240p, 288p, 480i and 576i only, the GS sends RGB)
      video.scale     stretch (default): every program in video.mode; native:
-                     a program may take any mode of video.allowed
+                     a program's picture may take another mode of
+                     video.allowed by itself (mx_screen_pick); a mode the
+                     user chose in a program may be any of video.allowed
+                     either way (mx_screen_modes)
      video.allowed   the modes confirmed on this TV, "480i 480p 1080i"
                      (the region's 480i or 576i always is)
      video.aspect    4:3 (default) or 16:9: the TV's shape in 240-576 line
@@ -20,6 +23,12 @@
                      TV shows (640 pixels wide, 224, 256, 448 or 512 lines);
                      off: the whole picture (704 x 240, 288, 480 or 576), for
                      TVs that show all of it
+     video.beam      1 (default): beam racing (<mx/hires.h>, libgl's
+                     MXGL_BEAM) where it can be; 0: two buffers
+     video.depth     32 (default): 24-bit colour with beam racing; 16: dithered
+     video.deflicker on: in 480i and 576i a softer picture (libgl's
+                     mxgl_deflicker), without beam racing; off (default)
+                     (these three: mx_screen_style)
      video.confirm   "<mode> <out>" the user kept; the kernel puts video.mode
                      and video.out back to it 15 s after a change that is not
                      confirmed (the shell writes it when the user says yes)
@@ -83,6 +92,9 @@ struct mx_screen_conf {
   u8 full;     /* video.overscan off: the whole 704 x 480/576 */
   u8 pal;      /* the console's region is PAL (576i is its SD mode) */
   u16 allowed; /* bit per MX_SCREEN_* mode: video.allowed, the region's SD mode, mode */
+  u8 beam;     /* video.beam 1 (the default) */
+  u8 depth24;  /* video.depth 32 (the default) */
+  u8 deflicker; /* video.deflicker on */
 };
 /* conf from the settings (mx_setting_get; none: the defaults). */
 void mx_screen_conf(struct mx_screen_conf *c);
@@ -90,9 +102,20 @@ void mx_screen_conf(struct mx_screen_conf *c);
 void mx_screen_conf_from(struct mx_screen_conf *c,
                          int (*get)(const char *key, char *value, u32 size));
 
-/* The modes a program may take: video.mode, and with video.scale native
-   the allowed ones too. Bit per MX_SCREEN_* mode. */
+/* The modes a program may take when its user chooses one (a game's video
+   setting): video.allowed, which has video.mode and the region's SD mode.
+   Bit per MX_SCREEN_* mode. Its own choice by picture size (mx_screen_pick)
+   keeps to video.mode unless video.scale is native. */
 u32 mx_screen_modes(const struct mx_screen_conf *c);
+
+/* How the system draws in a mode (the shell's own picture; a game's "auto"):
+   beam racing with video.beam but not with deflicker in 480i or 576i (that
+   needs full-height buffers), 24-bit colour with beam racing and
+   video.depth 32, deflicker in 480i and 576i with video.deflicker on. */
+struct mx_screen_style {
+  u8 beam, rgb24, deflicker;
+};
+void mx_screen_style(const struct mx_screen_conf *c, u32 mode, struct mx_screen_style *s);
 /* The pictures that fill one of them (MX_SCREEN_F_FILL), the largest
    first; up to max. Returns how many there are. */
 int mx_screen_fills(const struct mx_screen_conf *c, u32 mode, struct mx_screen *s, int max);
@@ -101,9 +124,9 @@ int mx_screen_fills(const struct mx_screen_conf *c, u32 mode, struct mx_screen *
    the pixels are square-ish, w / h x 1000 is not used, any shape):
    exact: w x h as given, at the whole factors that show it largest with the
    shape nearest aspect; else the size that fills a mode nearest to w x h,
-   narrowed or shortened to aspect (borders). Over the modes the program may
-   take; with video.scale native one that shows w x h at whole factors with
-   the right shape goes before video.mode. Returns 0, or -1 (no mode fits). */
+   narrowed or shortened to aspect (borders). In video.mode; with
+   video.scale native over video.allowed, where one that shows w x h at
+   whole factors with the right shape goes before video.mode. Returns 0, or -1 (no mode fits). */
 #define MX_SCREEN_EXACT 1u
 int mx_screen_pick(const struct mx_screen_conf *c, u32 w, u32 h, u32 aspect, u32 flags,
                    struct mx_screen *s);

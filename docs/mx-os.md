@@ -80,7 +80,12 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   1080p25, 1080p30; default the region's 480i or 576i; the 50 Hz and 1080p modes are the
   kernel's own timing, not the BIOS's), `video.out` (`component`, or `rgb`: 240p, 288p, 480i
   and 576i only), `video.scale` (`stretch`: every
-  program in `video.mode`; `native`: a program may take any mode of `video.allowed`),
+  program's own choice in `video.mode`; `native`: a program may take any mode of
+  `video.allowed` by itself; a mode its user chooses in a program, a game's video setting, may
+  be any of `video.allowed` either way: `mx_screen_modes`), `video.beam` (1, the default: beam
+  racing), `video.depth` (32, the default: 24-bit colour with beam racing; 16), `video.deflicker`
+  (`on`: 480i and 576i softer, without beam racing; these three are how the system draws in a
+  mode, `mx_screen_style`: a game's "auto" takes them),
   `video.aspect` (4:3 or 16:9, for 240-576 line modes), `video.overscan` (`on`: 640 wide, 224,
   256, 448 or 512 lines; `off`: all of 704 x 240, 288, 480 or 576). The kernel's own screen is
   in `video.mode` (170 columns on 720 and 1080 line modes). A change of `video.mode` or `video.out` is on trial: unless the

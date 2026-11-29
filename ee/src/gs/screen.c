@@ -64,6 +64,10 @@ void mx_screen_conf_from(struct mx_screen_conf *c,
   c->native = IS("video.scale", "native");
   c->wide = IS("video.aspect", "16:9");
   c->full = IS("video.overscan", "off");
+  /* as the shell reads them: missing is the default */
+  c->beam = !(get && get("video.beam", v, sizeof v) > 0) || v[0] == '1';
+  c->depth24 = !(get && get("video.depth", v, sizeof v) > 0) || v[0] == '3';
+  c->deflicker = IS("video.deflicker", "on");
 #undef IS
   c->mode = (u8)(get && get("video.mode", v, sizeof v) > 0 ? mx_screen_mode_of(v) : 0);
   if (!c->mode || (c->rgb && !sd(c->mode)))
@@ -92,8 +96,13 @@ void mx_screen_conf_from(struct mx_screen_conf *c,
 
 void mx_screen_conf(struct mx_screen_conf *c) { mx_screen_conf_from(c, mx_setting_get); }
 
-u32 mx_screen_modes(const struct mx_screen_conf *c) {
-  return c->native ? c->allowed : 1u << c->mode;
+u32 mx_screen_modes(const struct mx_screen_conf *c) { return c->allowed; }
+
+void mx_screen_style(const struct mx_screen_conf *c, u32 mode, struct mx_screen_style *s) {
+  int soft = (mode == MX_SCREEN_480I || mode == MX_SCREEN_576I) && c->deflicker;
+  s->beam = (u8)(c->beam && !soft);
+  s->rgb24 = (u8)(s->beam && c->depth24);
+  s->deflicker = (u8)soft;
 }
 
 /* the mode's area (overscan) and that of the TV's shape */
@@ -254,7 +263,7 @@ static u32 ratio(u32 a, u32 b) {
 
 int mx_screen_pick(const struct mx_screen_conf *c, u32 w, u32 h, u32 aspect, u32 flags,
                    struct mx_screen *s) {
-  u32 modes = mx_screen_modes(c), best = ~0u;
+  u32 modes = c->native ? c->allowed : 1u << c->mode, best = ~0u;
   int found = 0;
   for (u32 mode = 1; mode < MX_SCREEN_MODES; mode++) {
     if (!(modes >> mode & 1))
