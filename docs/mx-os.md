@@ -385,7 +385,7 @@ too. `apps/mxshell/package-games.sh` writes this layout.
 The game data is the user's, not the program's: an update or a removal of the program (the store,
 `apps/mxstore` docs/index-format.md) leaves it alone. A game names where it is with `data=`, in its
 own game.ini (the one of its package, e.g. `apps/quake1/ps2/game.ini`): a directory below its own,
-or `../DATA/<name>` for data that several games read (Quake and QuakeSpasm: `../DATA/quake`).
+or `../DATA/<name>` for data that several games may read (Quake: `../DATA/quake`).
 `{data}` in `args=` is that path as written (relative: the game runs in its own directory; `.`
 without `data=`), so the engine is told with its own option:
 
@@ -396,8 +396,8 @@ args=-basedir {data}
 ```
 
 The engine reads its data there and writes next to its ELF (rule 10): Quake and Quake II add
-`./id1` (`./baseq2`) after the data's game directory, QuakeSpasm has it as its userdir, Quake 3
-as `fs_homepath`.
+`./id1` (`./baseq2`) after the data's game directory, Quake 3 has it as
+`fs_homepath`.
 
 A game whose data must first be made into something the PS2 reads (Quake 3: its textures, sounds
 and maps for its own renderer) names a setup program with `setup=` and its arguments with
