@@ -98,7 +98,7 @@ link_ar   = $(if $(3),rm -f $(1:.elf=.$(2).a) && $(LLVM)/llvm-ar rcs $(1:.elf=.$
 link_objs = $(filter-out $(MX_CORE_ALL),$(2)) --whole-archive \
             $(foreach k,$(MX_CORE_SETS),$(1:.elf=.$(k).a)) --no-whole-archive
 link     = $(if $(filter vm,$(MX_MEMORY)),$(call link_ar,$(1),fast,$(MX_FAST_OBJS),$(2))$(call link_ar,$(1),fasttext,$(MX_FAST_TEXT_OBJS),$(2))) \
-           $(LLVM)/ld.lld -m elf32ltsmipn32 -T$(MX_LD) -z max-page-size=128 \
+           $(LLVM)/ld.lld -m elf32ltsmipn32 -T$(MX_LD) -z max-page-size=128 --build-id=sha1 \
            --gc-sections $(if $(MX_PIN_CHECK),--emit-relocs) -Map $(1:.elf=.map) -o $(1) \
            $(if $(and $(filter vm,$(MX_MEMORY)),$(strip $(MX_CORE_ALL))),$(call link_objs,$(1),$(2)),$(2)) \
            $(if $(MX_BIOS_CHECK),&& { $(MX_BIOS_CHECK) $(1) || { rm -f $(1); exit 1; }; }) \

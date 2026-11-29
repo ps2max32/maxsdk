@@ -88,7 +88,7 @@ SECTIONS {
 
   /* libmxk's note for the kernel (src/base/kstubs.c): in the text segment
      and a PT_NOTE of its own */
-  .note.mxk : ALIGN(4) { KEEP(*(.note.mxk .note.mxk.*)) } >ram :text :note
+  .note.mxk : ALIGN(4) { KEEP(*(.note.mxk .note.mxk.*)) KEEP(*(.note.gnu.build-id)) } >ram :text :note
 
   .rodata : ALIGN(128) {
     *crt0.o(.rodata .rodata.* .rdata)

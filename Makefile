@@ -132,7 +132,7 @@ $(VM_TESTS:%=$(OUT)/tests/%.elf): $(LIBK) $(HERE)/ee/ld/maxsdk-vm.ld
 # (frame.c, fpresent.c under the kernel) as well: the frame pipeline without VM is the
 # standalone frame and fpresent's
 K_TESTS = k37_iopchan k43_phys k44_read k45_alldir k40_frame k41_present
-K_STAY_TESTS = k29_stay k31_beside k32_port k33_spawn k35_events k36_log k38_service k42_timers k46_spawnloop k47_sideend k48_turns k49_three k50_home k51_notify k52_settings k53_pads k54_isshell k55_homeshell k56_time k57_net k58_faults k59_video k60_mclog k61_mcwrite k62_bios k63_frames k64_homepic k65_frontwait k66_lost k67_hist k68_resmap k69_procmem k70_tlbhalf k71_framerun k72_hiresyield k73_drawfront k74_hireslost k75_cwd k76_sndfront k77_killpaused k78_hiresdisp k80_region k81_refill k82_clean k83_ioread k84_vuend k85_init k86_irqcost k87_root k89_sndowner k90_music k91_sndreuse k87_mxswap k92_files k93_sockets k94_coreout
+K_STAY_TESTS = k29_stay k31_beside k32_port k33_spawn k35_events k36_log k38_service k42_timers k46_spawnloop k47_sideend k48_turns k49_three k50_home k51_notify k52_settings k53_pads k54_isshell k55_homeshell k56_time k57_net k58_faults k59_video k60_mclog k61_mcwrite k62_bios k63_frames k64_homepic k65_frontwait k66_lost k67_hist k68_resmap k69_procmem k70_tlbhalf k71_framerun k72_hiresyield k73_drawfront k74_hireslost k75_cwd k76_sndfront k77_killpaused k78_hiresdisp k80_region k81_refill k82_clean k83_ioread k84_vuend k85_init k86_irqcost k87_root k89_sndowner k90_music k91_sndreuse k87_mxswap k92_files k93_sockets k94_coreout k95_perf
 $(K_TESTS:%=$(OUT)/tests/%.elf): MX_TARGET = mxos
 $(K_TESTS:%=$(OUT)/tests/%.elf): MX_VM_TEXT = core
 $(K_TESTS:%=$(OUT)/tests/%.elf): $(LIBK) $(HERE)/ee/ld/maxsdk-vm-coretext.ld
@@ -177,13 +177,16 @@ $(VM_INSIDE): $(LIBKERN)
 # (libmx has the compiler helper functions; no libgcc).
 $(OUT)/tests/%.elf: $(HERE)/tests/ps2/%.c $(LIB) $(CRT0) $(VU_OBJS) $(HLSL_OBJS) $(HLSL_HDRS) $(HDRS) $(MX_LD)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $(@:.elf=.o)
+	$(CC) $(CFLAGS) $(TEST_CFLAGS) -c $< -o $(@:.elf=.o)
 	$(call link,$@,$(CRT0) $(@:.elf=.o) $(VU_OBJS) $(HLSL_OBJS) $(LIB))
 
 $(OUT)/probe/%.elf: $(HERE)/probe/%.c $(LIB) $(CRT0) $(VU_OBJS) $(HLSL_OBJS) $(HLSL_HDRS) $(HDRS) $(MX_LD)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(PROBE_CFLAGS) -c $< -o $(@:.elf=.o)
 	$(call link,$@,$(CRT0) $(@:.elf=.o) $(VU_OBJS) $(HLSL_OBJS) $(LIB))
+
+# the profiler's test: its lines for tools/mxperf.py (report --lines, profgen)
+$(OUT)/tests/k95_perf.elf: TEST_CFLAGS = -gline-tables-only -fdebug-info-for-profiling
 
 # VU0 macro mode (COP2 instructions in inline asm)
 $(OUT)/probe/p10_vucopy.elf: PROBE_CFLAGS = -mvu0

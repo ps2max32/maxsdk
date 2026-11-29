@@ -454,3 +454,10 @@ mx OS's own folders and ELFs are in capitals (the store installs its packages `m
 - Quit must return to the shell with status 0. A crash ends with status 255, and the shell
   shows the kernel's report (`kernel.md`, Crashes).
 - Run on the real PS2 at 32 MiB (`/ps2-hw-test`). PCSX2 needs `PCSX2_EE=interp` for VM.
+
+- Profiling: the runner's `PERF="e0=6 p0=2000 e1=1 p1=50000"` (kernel version 54,
+  `<mx/perf.h>`) samples the program on the EE's performance counters (here instruction cache
+  misses and cycles) and writes `<prog>.perf` next to it on the host at its end;
+  `libs/maxsdk/tools/mxperf.py report` shows the hot functions and lines, `profgen` makes a
+  sample profile for clang's `-fprofile-sample-use`. Link with maxsdk's flags (a build-id is
+  in every ELF) and build with `-gline-tables-only -fdebug-info-for-profiling` for lines.

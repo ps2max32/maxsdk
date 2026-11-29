@@ -33,7 +33,7 @@ SECTIONS {
 
   /* libmxk's note for the kernel (src/base/kstubs.c): in the text segment
      and a PT_NOTE of its own */
-  .note.mxk : ALIGN(4) { KEEP(*(.note.mxk .note.mxk.*)) } >ram :text :note
+  .note.mxk : ALIGN(4) { KEEP(*(.note.mxk .note.mxk.*)) KEEP(*(.note.gnu.build-id)) } >ram :text :note
 
   /* VU microcode, kept 16-byte aligned so it can be sent with MPG. */
   .vutext : ALIGN(16) { *(.vutext .vutext.*) } >ram :text

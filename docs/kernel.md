@@ -399,6 +399,37 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 54 (2026-11-29): a sampling profiler on the EE's performance counters (`<mx/perf.h>`,
+`apps/mxos/ee/kperf.c`, `kperf.S`; EE Core User's Manual 4.2.3, 7). PCR0 and PCR1 each count an
+event with a period; an overflow is the level 2 counter exception (vector 0x8000_0080, ErrorEPC,
+not maskable: code with interrupts off and the level 1 handlers are sampled too). `kperf_vec`,
+copied to the vector, keeps k0 and k1 in the vector's last 32 bytes through kuseg (unmapped and
+uncached at ERL = 1) and goes on at `kperf_entry`, uncached too, so the handler leaves the caches
+it measures as they were (but for the vector's line): t0-t3 kept in its state, a 16-byte sample
+(ErrorEPC, $ra, ASID and mode bits, Count) into a ring of pinned frames, written through its
+physical address, the counter loaded again less a jitter (a Galois LFSR, +-1/16 of the period).
+Samples of another process's ASID are only counted (`other`) unless `MX_PERF_ALL`. The state
+and the ring are read by the kernel only through the uncached alias, after a data cache flush at
+the start. A program the kernel starts from host: is sampled when host:mxperf.txt is there (the
+runners' `PERF=` and `MXPERF=`; "e0= p0= e1= p1= buf= flags=u,k,exl,all,ra,nojitter"), from its
+first instruction; `mx_perf_start`/`mx_perf_stop` for the caller. At the program's end (before its
+end is told: the runner's end marker comes after) the kernel writes host:<name>.perf: the header,
+the process (its core's addresses, its build-id from `.note.gnu.build-id`, which maxsdk's link now
+makes with `--build-id=sha1` and keeps in the note segment; the kernel's own in the header), the
+samples. Count is kept to 64 bits at each vblank (`kperf_vblank`). MFPC/MTPC/MTPS are `.word`s
+until LLVM's assembler has them. `tests/ps2/k95_perf.c` with `tools/mxperf-check.py`; the host
+tool for reports and clang's sample profiles is `tools/mxperf.py`. PCSX2 raises no counter
+exception: the file is written there with no samples. On a SCPH-90006: k95 (cycles every 20000) 26078 samples in
+1.9 s, 92 % in its hot function; the program 7 % slower (every 50000 cycles, with instruction
+cache misses every 500: 2.8 %), about 4.5 us a sample (the handler runs uncached). The kernel's
+threads run in user mode, under the program's ASID while they work for it: `flags=u` counts
+them too (their samples are marked kernel). Found on the PS2: the kernel's threads cannot write
+kseg0 (the vector goes in through `kirq_vec_write`, a syscall), and host:mxperf.txt is read
+before the program has the IOP's calls (exec.c, where the core is placed). A counter without an event is
+loaded with 0 (from a period 0 its load was past 0x80000000: a sample at once). Instruction cache
+misses: `k95_perf.elf icache` (64 functions of 1 KiB, 2000 passes) with `PERF="e0=6 p0=100
+e1=16"`: about 2.06 million misses counted, 2.05 million expected (a 64-byte line each).
+
 The bundle (2026-11-28, no new version: a build): `make -C apps/mxos bundle` puts the IOP
 modules into the kernel's ELF (the Makefile's `bundle.S`, `.incbin` of each, and `bundle.ld`,
 resident.ld with a third segment at `BUNDLE_AT` 0x01400000); `-DMXOS_BUNDLE` reads them from that
