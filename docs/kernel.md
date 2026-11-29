@@ -559,6 +559,8 @@ the caller's VM, file and heap windows (a word a page, in pinned frames of its s
 refill adds one where the table is there); each later call gives the pages that had refills
 since the one before, by address, and starts them at 0. For finding the pages a program should
 bring together or keep out of VM: a page touched in a frame refills at least once a frame.
+`tools/vmhist.py <map> <hist>` names such a list (`<address> <count>` a line) by the link map:
+the refills by output section, by object and by page.
 `tests/ps2/k67_hist.c` (PCSX2). With it, in the same kernel:
 - the fast refill takes the file window's and the heap window's pages too (before, only the
   VM window's: a refill of a mapped file's or a paged heap's page went the full way, 470
