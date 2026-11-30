@@ -1181,8 +1181,18 @@ entirely.
    - A background process runs below the front's priorities and never touches the graphics
      path, sound or pads (the drawing interrupt lines are already filtered for processes not
      in front).
-   - Its progress goes to the shell through `<mx/notify.h>` (a notification it can change, with
-     a progress value). The games' converters (game.ini `setup=`) use this.
+   - Its progress goes to the shell as messages on a port of the shell's (`<mx/msg.h>`), not
+     through the kernel, as Linux's desktops do it over D-Bus: the shell shows it (a toast, its
+     history), and a cancel goes back the same way. The games' converters (game.ini `setup=`)
+     use this.
+   - Zombies, as Linux's: an ended process's entry (its exit status) stays until its parent has
+     it (`mx_proc_wait`) or itself ended; the table no longer gives an ended entry to the next
+     start while that may still be asked for.
+
+Decided 2026-11-30 (user): closer to a real OS such as Linux is always good, as long as it costs
+the program in front no speed. Where MXOS differs from Linux, that is the reason: the front (its
+graphics, sound, pads and pinned memory) is the kernel's, where Linux leaves it to the compositor,
+the terminal's job control or Android's activity manager.
 4. **Memory.** When a process leaves the front, its interrupt part and pinned heaps become
    pageable too, as the fast part is since step 6. A paused process can then leave entirely. A
    running one keeps only the stacks of its threads, because a slow fault runs on the thread's
