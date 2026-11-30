@@ -137,7 +137,7 @@ on. `tests/ps2/k47_sideend.c` (exit and crash).
 
 Version 24 (mx OS plan step 4d, 2026-11-14): `proc_front` (`mx_proc_front`). The command thread
 (`exec_front_switch`) parks the program in front as if it waited for the other (its record
-in its own heap, its handlers out, all its threads suspended, its VU0 registers kept in the
+in the kernel's memory since 2026-11-30, in its own heap before; its handlers out, all its threads suspended, its VU0 registers kept in the
 record) on top of the list, and brings the chosen one (waiting or beside, not the service)
 in front as `exec_unpark` does, without the end of a child: its mapping, kernel state, VM
 space, path and VU0 registers. When that one ends, the paused one is in front again; another
@@ -503,10 +503,20 @@ switch to or from a process beside reads and writes is in the kernel's memory, n
 process's own: its record (`apps/mxos/ee/kproc.c`'s `side_mem`, 4 of them, about 19 KiB of the
 kernel's bss) with its ASID, its VU0 registers and its part of the kernel's state (resident.ld's
 `__proc_*`, 3.2 KiB; at most 4 KiB, which the link checks). Before, the record and that part were
-in the process's core heap, reached through `MX_PHYS_WIN`. Its whole copy of the kernel's state
-stays in its core heap; its own part goes back into it when it leaves the sides (in front again,
-`end_proc_put`), in the command thread. With this, a side's core can be paged (the plan's step 4)
-without the switch at interrupt level touching it. The host link's service has a main stack of 16
+in the process's core heap, reached through `MX_PHYS_WIN`. With this, a side's core can be paged
+(the plan's step 4) without the switch at interrupt level touching it.
+
+Since 2026-11-30 (mx OS plan step 9, part 1; no change for programs): every process that is not
+in front (waiting, paused, beside, the service) has its whole record in the kernel's memory:
+exec.c's park slot, end.c's part, its VU0 registers and its copy of the kernel's state, from a
+pool of 6 (`rec_pool`, 6.5 KiB each). The copy is packed (end.c's `end_state_save`): its
+`__proc_*` first (the part a side exchanges at a switch, in place: the side's record points at
+it), then the rest of the program's state but the VM's, exception.c's stack and the home menu's
+strip; 4.3 KiB, at most 4.5 KiB (`KSTATE_MAX`, the link checks it). Before, it was a whole copy of
+resident.ld's program area (about 87 KiB, most of it the VM's, not copied) in the process's core
+heap, which kept that part of the core resident when it was split into pages. Parking needs the
+VM at the boot (always so but on PCSX2's recompiler): without it the VM's state would be a
+program's too. The host link's service has a main stack of 16
 KiB (was 128): a process's stacks stay resident beside.
 
 Fixed under version 51 (2026-11-27): the plan counts only the entries left. The programs

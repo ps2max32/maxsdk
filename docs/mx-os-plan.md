@@ -1160,6 +1160,10 @@ entirely.
 1. **One table of processes.** `ptab` becomes a set, not a stack, and holds the rest: the
    state, the space, the core, the `__proc` state in the kernel's memory (the 87 KiB copy goes),
    and VU0. `parks`, `sides` and `parked_at` go. Behaviour does not change.
+   - 2026-11-30, first half: each process's record (park slot, end.c's part, VU0, a packed
+     copy of its kernel state, 4.3 KiB in place of 87 KiB) in the kernel's memory, a pool of 6
+     (kernel.md, "Since 2026-11-30"); a side's state is that copy's first part. The core's
+     split keeps only the thread stacks. The three lists are still there.
 2. **The same end for every process.**
    - Kill, end and crash work for any process.
    - `mx_proc_front(id)` works for any process that is not paused.
