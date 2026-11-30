@@ -30,7 +30,11 @@ struct mx_proc_info {
   u16 flags;    /* MX_PROC_SHELL, MX_PROC_SERVICE (kernel version 26; 0 before) */
   u32 core_lo;  /* its core: physical, 0 when at the kernel's default place */
   u32 core_hi;
-  char name[48]; /* the path it was started from, cut to fit */
+  char name[44]; /* the path it was started from, cut to fit (48 before version 55) */
+  /* kernel version 55: the process its end goes to (MX_EVENT_END), 0:
+     none. When a process ends, its children's become its own parent's
+     (as Linux gives orphans on) */
+  s32 parent;
 };
 
 /* Who holds main memory (kernel version 37): for the kernel (id 0, the
@@ -75,7 +79,9 @@ int mx_proc_wait(int id, int *status, int nohang);
    id is not that one, is the caller, or cannot end without a restart. Its
    end follows soon after: mx_proc_wait for it. Since kernel version 25 also
    one that waits or is paused: it is brought in front and ended there, the
-   caller paused meanwhile (it comes back when that one has ended). */
+   caller paused meanwhile (it comes back when that one has ended). Since
+   kernel version 55 also one beside (the service too): it ends alone, as
+   when it ends itself there. */
 int mx_proc_kill(int id, int status);
 /* Kernel version 24 (mx OS plan step 4d): process id (one that waits or runs
    beside, not the service) in front. The program in front until now is
@@ -91,7 +97,9 @@ int mx_proc_front(int id);
    no reply wanted. 0 to stop them. 0, or -1 for a port not its own. An
    event that finds the kernel's message slots full is dropped. */
 enum {
-  MX_EVENT_END = 1, /* a program it started ended: proc, its exit status */
+  MX_EVENT_END = 1, /* a program it started ended: proc, its exit status
+                       (kernel version 55: also one beside, and one whose
+                       parent ended before it: mx_proc_info.parent) */
   /* kernel version 25: the home button was pressed in process proc, which
      is now paused; this process (the shell) is in front. mx_proc_front(proc)
      brings it back, mx_proc_kill(proc, status) ends it. */

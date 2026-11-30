@@ -1,0 +1,138 @@
+/* The same end for every process (kernel version 55, mx OS plan step 9,
+   part 2): a process's end goes to its parent (MX_EVENT_END), by its id,
+   whatever the parent does (here: it runs beside); one whose parent ended
+   before it is the grandparent's child (mx_proc_info.parent); one beside
+   can be ended by mx_proc_kill.
+     k96_ends.elf tell     (status 0 expected) this one (A) starts B in
+       front, which starts C in front and ends at once, beside it: A is
+       told of B's end (4), C is A's child now, and A is told of C's end (5)
+       and comes in front again (the front history: C's giver B is gone)
+     k96_ends.elf kill     (status 0 expected) this one (A) starts B in
+       front and sleeps beside it; B ends A (mx_proc_kill of one beside), is
+       its grandparent's child then, and ends: the run's end is B's */
+#include "t.h"
+#include <mx/kernel.h>
+#include <mx/msg.h>
+#include <mx/proc.h>
+#include <mx/string.h>
+#include <mx/thread.h>
+
+static struct mx_proc_info procs[8];
+
+static int num(const char *s) {
+  int n = 0;
+  while (*s >= '0' && *s <= '9')
+    n = n * 10 + (*s++ - '0');
+  return n;
+}
+
+/* proc's entry: 1, or 0 if it is not there (ended) */
+static int entry(int proc, struct mx_proc_info *out) {
+  int n = mx_proc_list(procs, 8);
+  for (int i = 0; i < n && i < 8; i++)
+    if (procs[i].id == proc) {
+      if (out)
+        *out = procs[i];
+      return 1;
+    }
+  return 0;
+}
+
+static int spawn(const char *self, const char *mode, int arg) {
+  static char args[256];
+  u32 n = (u32)strlen(self) + 1;
+  memcpy(args, self, n);
+  u32 m = (u32)strlen(mode) + 1;
+  memcpy(args + n, mode, m);
+  n += m;
+  char num[12];
+  mx_snprintf(num, sizeof num, "%d", arg);
+  m = (u32)strlen(num) + 1;
+  memcpy(args + n, num, m);
+  n += m;
+  return mx_proc_spawn(3, args, n, 0);
+}
+
+/* the next END on port: its process and status */
+static void end_of(int port, int *proc, int *status) {
+  for (;;) {
+    struct mx_event e;
+    struct mx_msg m;
+    CHECK(mx_msg_receive(port, &e, sizeof e, &m) >= 0);
+    if (m.from == 0 && e.type == MX_EVENT_END) {
+      *proc = e.proc, *status = e.status;
+      return;
+    }
+  }
+}
+
+int main(int argc, char **argv) {
+  CHECK(mx__kernel && mx__kernel->version >= 55);
+  int me = mx_proc_self();
+  struct mx_proc_info self;
+  CHECK(entry(me, &self));
+  if (argc > 2 && !strcmp(argv[1], "middle")) {
+    /* B: C in front, then its own end beside it */
+    int c = spawn(argv[0], "leaf", me);
+    CHECK(c > 0);
+    mx_printf("k96: B (%d) started C (%d); B ends beside it\n", me, c);
+    return 4;
+  }
+  if (argc > 2 && !strcmp(argv[1], "leaf")) {
+    /* C: its parent B ends meanwhile; then A is its parent */
+    int b = num(argv[2]);
+    for (int w = 0; w < 300 && entry(b, 0); w++)
+      mx_sleep_us(10000);
+    CHECK(!entry(b, 0));
+    CHECK(entry(me, &self));
+    mx_printf("k96: C (%d): B ended; C's parent now %d\n", me, (int)self.parent);
+    CHECK(self.parent > 0 && self.parent != b);
+    return 5;
+  }
+  if (argc > 2 && !strcmp(argv[1], "killer")) {
+    /* B: ends A, which runs beside it */
+    int a = num(argv[2]);
+    struct mx_proc_info pa;
+    CHECK(entry(a, &pa));
+    CHECK_EQ(self.parent, a);
+    CHECK_EQ(mx_proc_kill(a, 7), 0);
+    for (int w = 0; w < 300 && entry(a, 0); w++)
+      mx_sleep_us(10000);
+    CHECK(!entry(a, 0));
+    CHECK(entry(me, &self));
+    mx_printf("k96: B (%d) ended A (%d, beside); B's parent now %d (A's was %d)\n", me, a,
+              (int)self.parent, (int)pa.parent);
+    CHECK_EQ(self.parent, pa.parent);
+    CHECK_EQ(mx_proc_kill(a, 7), -1); /* gone */
+    return t_done("k96");
+  }
+  if (argc > 1 && !strcmp(argv[1], "kill")) {
+    int b = spawn(argv[0], "killer", me);
+    CHECK(b > 0);
+    for (;;) /* beside it, until B ends this one */
+      mx_sleep_us(100000);
+  }
+  if (argc > 1 && !strcmp(argv[1], "tell")) {
+    int port = mx_port_create("k96.events");
+    CHECK(port >= 0);
+    CHECK_EQ(mx_proc_events(port), 0);
+    int b = spawn(argv[0], "middle", me);
+    CHECK(b > 0);
+    int p1, s1, p2, s2;
+    end_of(port, &p1, &s1);
+    mx_printf("k96: A (%d): the end of %d, status %d\n", me, p1, s1);
+    end_of(port, &p2, &s2);
+    mx_printf("k96: A (%d): the end of %d, status %d\n", me, p2, s2);
+    CHECK_EQ(p1, b);
+    CHECK_EQ(s1, 4);
+    CHECK(p2 > 0 && p2 != b);
+    CHECK_EQ(s2, 5);
+    /* in front again */
+    struct mx_proc_info f;
+    CHECK(mx_proc_list(&f, 1) >= 1);
+    CHECK_EQ(f.id, me);
+    return t_done("k96");
+  }
+  mx_printf("k96: usage: k96_ends.elf tell|kill\n");
+  return 1;
+}

@@ -399,6 +399,26 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 55 (2026-11-30, mx OS plan step 9, part 2): the same end for every process.
+- **Its end to its parent.** A process's end (`MX_EVENT_END`) goes to its parent by id, whatever
+  the parent does: in front, waiting, paused or beside (before: to the process the stack gave it
+  back to, and only if that was its parent; the service's to the service). An end beside is told
+  too (before: none). main.c's `end_told`.
+- **Orphans.** When a process ends, its children's parent is its own (`ptab_end`, as Linux gives
+  orphans to init); `mx_proc_info.parent` says it (the name is 44 bytes for it, was 48). The host
+  link's service goes on with the host's run while such a process of it is left: `k47_sideend`'s
+  run ends with its child's end, as before.
+- **The front history.** When the program in front ends, the one that gave it the front comes
+  back: its starter (but the service), or the one `mx_proc_front` paused for it; if that one is
+  gone, the shell if it waits or runs beside, else the last parked (exec.c's `exec_park_next`,
+  which moves it to the top of the list). Before, always the top of the list.
+- **Kill beside.** `mx_proc_kill` ends a process beside (the service too) as when it ends itself
+  there: its threads held (none with the VM's lock), then gone with what it made, in the command
+  thread (`side_end_now`). Not the caller itself (`mx_exit`).
+- `mx_proc_front` already took any process that waits, is paused or runs beside (not the service,
+  which has no VM yet: part 4). `tests/ps2/k96_ends.c` (tell, kill), with and without the host
+  link's service, on PCSX2.
+
 Version 54 (2026-11-29): a sampling profiler on the EE's performance counters (`<mx/perf.h>`,
 `apps/mxos/ee/kperf.c`, `kperf.S`; EE Core User's Manual 4.2.3, 7). PCR0 and PCR1 each count an
 event with a period; an overflow is the level 2 counter exception (vector 0x8000_0080, ErrorEPC,

@@ -285,7 +285,12 @@ Retail PS2s have 32 MiB; never count on more.
     its interrupt handlers do not run and its timers fire only when it is in front again.
     `mx_proc_spawn` (version 14) starts it without a waiting thread: `mx_proc_wait` for its
     end and exit status, `mx_proc_kill` to end it. `mx_proc_events` (version 15) sends the
-    kernel's events, such as that end, as messages to a port of yours. A program that waits in the
+    kernel's events, such as that end, as messages to a port of yours. Since version 55 (mx OS
+    plan step 9) every process ends the same way: `mx_proc_kill` ends one beside too (the
+    service as well), the end of any process (in front or beside) goes to its parent by id,
+    and a process whose parent ended first is its grandparent's child from then
+    (`mx_proc_info.parent`). Who comes in front when the one in front ends is the one that
+    gave it the front (its starter, or the one `mx_proc_front` paused for it), else the shell. A program that waits in the
     background (a service, a shell beside a game) asks only for the hints it uses
     (`mx_proc_event_mask`, version 52), so that nothing else wakes it. While a program is not in front
     (it waits, runs beside, or is paused) its core's fast part is pages the program in front may

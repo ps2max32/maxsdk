@@ -1167,7 +1167,8 @@ entirely.
    - Second half, the same day: exec.c's list of records is the only one (end.c's `parked_at`
      and kproc.c's `sides`/`side_mem` gone). Its order is still a stack (the parent is the top):
      part 2 replaces it with the front history. `ptab` keeps the ledger (state, exit status).
-2. **The same end for every process.**
+2. **The same end for every process.** Done 2026-11-30 as kernel version 55 (kernel.md); the
+   service is not brought in front yet (it has no VM until part 4).
    - Kill, end and crash work for any process.
    - `mx_proc_front(id)` works for any process that is not paused.
    - Who comes in front after an end follows a front history (the process that gave the
