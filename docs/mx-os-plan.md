@@ -1120,6 +1120,73 @@ through the one LRU when the game needs the frames. No call hands main memory ov
   `exception.c`, ...), and what is a program's state in the kernel is chosen by object file
   name in `resident.ld`. Step 4 ends the last; where the kernel's sources live is to decide.
 
+### Step 9: every process the same
+
+Decided 2026-11-30 (user): processes as in an OS like Linux. A service, a converter in the
+background, the shell and a game are the same kind of process. The only difference is that one
+of them holds the front. The front has video and the GS, sound, the pads, interrupt handlers
+and pinned memory. The others have none of these and can, in principle, be swapped out
+entirely.
+
+**Today (2026-11-30).** The kernel has a separate path for each kind of process:
+- **The lists.** Four lists hold a process's state, and none of them is the whole truth: `ptab.c`
+  (a ledger), `exec.c`'s `parks[6]` stack, `end.c`'s `parked_at`, and `kproc.c`'s `sides[4]`. A
+  process's parent is the top of the stack, and END goes there.
+- **Starting.** Every start goes in front.
+  - A waiting program without VM is not possible above another one: the kernel restarts
+    instead.
+  - Only the program in front, or one that waits, can be killed. The service can never be
+    killed, paused or brought in front.
+  - The service's spawn, the shell flag (`shell`, `next_shell`, `no_shell`), INIT.ELF and the
+    end marker each have their own code.
+- **Memory.** A core without VM is a physical run under the parked ones. A process that is not
+  in front keeps its interrupt part, its stacks and its pinned heaps, and a parked one keeps
+  its whole copy of the kernel's state (about 87 KiB) in its core.
+- **Restarts.** `restart()` ends every process, the service too. It follows a change of the
+  IOP, a program that takes all memory, and the service killing the shell.
+
+**The decisions:**
+- **Two properties per process.** In front or not, and running or paused. "Service", "shell"
+  and "converter" are roles: a setting for what starts at boot, and who gets the home button.
+  They are not states in the kernel.
+- **A process in the background keeps running beside a game, at low priority.** It gets the
+  time the game leaves, and its memory goes through the one LRU.
+- **Sound is the front's only.** Media's music stops when another program comes in front.
+- **Every MXOS program has VM**, the host link's app too. Cores at physical runs without VM go.
+- **The kernel manages the IOP.** Programs do not reset it and do not load modules of their own:
+  the kernel loads those they need. No program's end needs `restart()` any more.
+
+**The parts, each tested and committed on its own:**
+1. **One table of processes.** `ptab` becomes a set, not a stack, and holds the rest: the
+   state, the space, the core, the `__proc` state in the kernel's memory (the 87 KiB copy goes),
+   and VU0. `parks`, `sides` and `parked_at` go. Behaviour does not change.
+2. **The same end for every process.**
+   - Kill, end and crash work for any process.
+   - `mx_proc_front(id)` works for any process that is not paused.
+   - Who comes in front after an end follows a front history (the process that gave the
+     front, else the shell), not the stack.
+   - An END event goes to the process's parent by id.
+3. **A start without the front.**
+   - `mx_proc_spawn` gets a background flag. Paused is a property of its own.
+   - The service becomes a background process the kernel starts at boot. Its own spawn path
+     and its exceptions in exec.c and main.c go.
+   - A background process runs below the front's priorities and never touches the graphics
+     path, sound or pads (the drawing interrupt lines are already filtered for processes not
+     in front).
+   - Its progress goes to the shell through `<mx/notify.h>` (a notification it can change, with
+     a progress value). The games' converters (game.ini `setup=`) use this.
+4. **Memory.** When a process leaves the front, its interrupt part and pinned heaps become
+   pageable too, as the fast part is since step 6. A paused process can then leave entirely. A
+   running one keeps only the stacks of its threads, because a slow fault runs on the thread's
+   own stack. `MX_CORE_HEAP` cores without VM go.
+5. **The kernel's threads in the kernel's space.** The command thread and the VM's vblank run in
+   the front's space now: they get the kernel's own space.
+6. **The IOP is the kernel's.** There is no `.iop_reset` for programs. Modules are loaded
+   through the kernel, by name, kept loaded and shared. The restart paths for a changed IOP go.
+
+Each part updates kernel.md and mx-os.md, and step 7's timedemo is run after parts 3 and 4 (a
+process in the background beside a game).
+
 ### Not planned
 
 - **Windows** (steps 3 and 4 of the first plan): programs drawing into render targets
