@@ -2315,6 +2315,9 @@ static void unlock(void) {
   lock_owner = 0;
   mx_bios_signal_sema(vm.lock);
 }
+/* the kernel's (apps/mxos exec.c): the thread that has the VM's lock, 0:
+   none; a process's threads are held only while none of them has it */
+int mx__vm_lock_holder(void) { return lock_owner; }
 
 /* Debugging (the same): where the slow path is: 1 entered, 2 has the
    lock, 3 done, 0 resumed. */

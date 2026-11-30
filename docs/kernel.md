@@ -516,7 +516,17 @@ strip; 4.3 KiB, at most 4.5 KiB (`KSTATE_MAX`, the link checks it). Before, it w
 resident.ld's program area (about 87 KiB, most of it the VM's, not copied) in the process's core
 heap, which kept that part of the core resident when it was split into pages. Parking needs the
 VM at the boot (always so but on PCSX2's recompiler): without it the VM's state would be a
-program's too. The host link's service has a main stack of 16
+program's too. Since its second half (the same day) exec.c's list of these records is the only one:
+end.c's calls are given the record, and kproc.c finds the processes beside as the records whose
+part of it is on (`struct side`, with its VU0 registers), in the list's order; the list changes with
+interrupts off, as the scheduler reads it.
+
+Fixed then too: a process beside that comes in front (its child's end, `exec_unpark`, or
+`proc_front`, `exec_front_switch`) has its threads held before its core is made whole again
+(`core_join` moves its pages back to their frames), and until it is in front. Before, they ran on
+meanwhile and touched the pages half moved: `tests/ps2/k94_coreout.c` hung on the PS2 now and then
+(the parent never came back from its child's end: in 6 of 10 runs on the SCPH-90006, the kernel before this part too; none in 6 after). A
+thread holding the VM's lock is let go first (`mx__vm_lock_holder`): the join takes that lock. The host link's service has a main stack of 16
 KiB (was 128): a process's stacks stay resident beside.
 
 Fixed under version 51 (2026-11-27): the plan counts only the entries left. The programs

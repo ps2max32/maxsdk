@@ -1163,7 +1163,10 @@ entirely.
    - 2026-11-30, first half: each process's record (park slot, end.c's part, VU0, a packed
      copy of its kernel state, 4.3 KiB in place of 87 KiB) in the kernel's memory, a pool of 6
      (kernel.md, "Since 2026-11-30"); a side's state is that copy's first part. The core's
-     split keeps only the thread stacks. The three lists are still there.
+     split keeps only the thread stacks.
+   - Second half, the same day: exec.c's list of records is the only one (end.c's `parked_at`
+     and kproc.c's `sides`/`side_mem` gone). Its order is still a stack (the parent is the top):
+     part 2 replaces it with the front history. `ptab` keeps the ledger (state, exit status).
 2. **The same end for every process.**
    - Kill, end and crash work for any process.
    - `mx_proc_front(id)` works for any process that is not paused.
