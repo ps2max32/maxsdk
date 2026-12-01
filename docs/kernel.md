@@ -399,6 +399,18 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 57 (2026-12-01, mx OS plan step 9, part 3a): the front first. A thread of a process not
+in front runs only when every thread of the one in front and of the kernel waits, whatever its
+priority, as Linux's SCHED_IDLE against real time (ksched.c's `rank`: a priority of its own
+among its process's threads, after all of the front's; the kernel's threads, process 0, keep
+theirs; the idle thread after all). A game that sleeps until its vsync leaves the rest of each
+frame to the others (the host link's service, a shell beside, a converter); one that never
+sleeps keeps them waiting. Before, the threads of all processes were ordered by their numbers
+alone, so a process beside at the same number (the main threads' 64) took turns with the front.
+`tests/ps2/k97_prio.c`: a process beside at priority 10 does not take a moment of the front's
+64 while that counts (its longest pause 435 us on the PS2: interrupts and the kernel's
+threads), and runs while it sleeps.
+
 Version 56 (2026-12-01, mx OS plan step 9, part 3): zombies, and starts only from the front.
 - **Zombies.** An ended process's entry in the process table (`apps/mxos/ee/ptab.c`, 8 entries)
   keeps its exit status for its parent, as Linux's zombie: a new start does not take it, nor its

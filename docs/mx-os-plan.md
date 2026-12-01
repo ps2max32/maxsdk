@@ -1215,7 +1215,8 @@ entirely.
      the home button as an event.
    - Steps, each a kernel version with kernel.md and mx-os.md, tested on PCSX2 and both PS2s:
      a. Priorities: threads of processes not in front strictly below the front's (alone it
-        already helps every case; step 7's timedemo with MXLINK and the shell beside).
+        already helps every case; step 7's timedemo with MXLINK and the shell beside). Done
+        2026-12-01 as kernel version 57.
      b. Spawn without the front, and claim/release/give/take/manager calls (`<mx/proc.h>`), with
         today's behaviour kept by the kernel as the default manager until c.
      c. libgl and the frame pipeline claim; MXSHELL becomes the manager (the MXSHELL session's
