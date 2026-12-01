@@ -1218,7 +1218,11 @@ entirely.
         already helps every case; step 7's timedemo with MXLINK and the shell beside). Done
         2026-12-01 as kernel version 57.
      b. Spawn without the front, and claim/release/give/take/manager calls (`<mx/proc.h>`), with
-        today's behaviour kept by the kernel as the default manager until c.
+        today's behaviour kept by the kernel as the default manager until c. In three parts:
+        b1 the front given, the giver going on beside (kernel version 58, `mx_front_give`, done
+        2026-12-01); b2 a spawn in the background (started in front, the front back to the
+        starter at once: invisible, the program's main not reached yet; loading straight into
+        the background later); b3 the manager and the rules (claim, release, take).
      c. libgl and the frame pipeline claim; MXSHELL becomes the manager (the MXSHELL session's
         part: give a game the front, take it at the home button, stop or not); MXLINK the
         manager for a host's run; the kernel's front history and service exceptions go.

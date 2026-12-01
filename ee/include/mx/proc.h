@@ -102,6 +102,14 @@ int mx_proc_kill(int id, int status);
    program in front that can wait). Called by the program in front itself,
    it comes back when it is in front again. */
 int mx_proc_front(int id);
+/* Kernel version 58 (mx OS plan step 9, part 3b): the caller, the program in
+   front, gives the front (the picture, sound, pads, pinned memory) to process
+   id (one that waits, is paused or runs beside, not the service) and goes
+   on beside it: its threads run on, below the front's (as Linux's DRM
+   master given up; mx_proc_front pauses the caller instead). When id ends,
+   the caller is in front again. 0, or -1 (not the one in front, id not
+   there). */
+int mx_front_give(int id);
 
 /* Kernel version 15: the kernel's events to this process, as messages on
    one of its ports (<mx/msg.h>): from process 0, a struct mx_event each,

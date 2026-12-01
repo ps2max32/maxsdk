@@ -399,6 +399,19 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 58 (2026-12-01, mx OS plan step 9, part 3b, first of three): the front given.
+`front_give` (`mx_front_give(id)`): the program in front gives the front (the picture, sound,
+pads, pinned memory) to process `id` (one that waits, is paused or runs beside; not the service)
+and goes on beside it, its threads running below the front's (version 57), as Linux's DRM master
+given up; `mx_proc_front` pauses the caller instead. The command thread's `exec_front_switch`
+with `keep`: the one in front is parked as `exec_park` parks one that starts another beside it
+(`end_park` with its threads as they are, its state in its record, `kproc_side_begin_cmd`: as
+`kproc_side_begin`, then the front's state live again for the one that comes), then the other
+comes in front as for `mx_proc_front`, and the giver's core becomes pages (`core_split`, its
+threads held meanwhile). The front history: when `id` ends, the giver is in front again.
+`tests/ps2/k98_give.c`: B, started in front, gives the front back to its starter and sends it a
+count every 50 ms from beside until it ends.
+
 The run's status (2026-12-01, no new version): the end marker gives the exit status of the
 program the host (or the kernel) started, also when a process it left ended after it (one it
 started in front while it ended beside: an orphan, the kernel's or the service's child then).
