@@ -290,7 +290,12 @@ Retail PS2s have 32 MiB; never count on more.
     service as well), the end of any process (in front or beside) goes to its parent by id,
     and a process whose parent ended first is its grandparent's child from then
     (`mx_proc_info.parent`). Who comes in front when the one in front ends is the one that
-    gave it the front (its starter, or the one `mx_proc_front` paused for it), else the shell. A program that waits in the
+    gave it the front (its starter, or the one `mx_proc_front` paused for it), else the shell.
+    Since version 56 an ended child is a zombie, as in Linux: its status stays in the process
+    table (8 entries) until its parent has it (`mx_proc_wait`), was told (`MX_EVENT_END`) or
+    ended; with the table full of the living and such zombies a start fails (-1, as fork's
+    EAGAIN). Only the program in front starts one in front; one beside whose child has just
+    ended waits until it is in front again, then starts. A program that waits in the
     background (a service, a shell beside a game) asks only for the hints it uses
     (`mx_proc_event_mask`, version 52), so that nothing else wakes it. While a program is not in front
     (it waits, runs beside, or is paused) its core's fast part is pages the program in front may

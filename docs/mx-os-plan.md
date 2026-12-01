@@ -1187,7 +1187,9 @@ entirely.
      use this.
    - Zombies, as Linux's: an ended process's entry (its exit status) stays until its parent has
      it (`mx_proc_wait`) or itself ended; the table no longer gives an ended entry to the next
-     start while that may still be asked for.
+     start while that may still be asked for. Done 2026-12-01 as kernel version 56 (kernel.md),
+     with a full table refusing a start and starts only from the front (one beside whose
+     child just ended waits for the cleanup: before, its start went into it and the PS2 hung).
 
 Decided 2026-11-30 (user): closer to a real OS such as Linux is always good, as long as it costs
 the program in front no speed. Where MXOS differs from Linux, that is the reason: the front (its

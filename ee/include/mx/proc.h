@@ -64,7 +64,12 @@ int mx_proc_list(struct mx_proc_info *p, int max);
    (args: argc words, each with its 0; swap: the swap file or 0), but come
    back at once: its process (> 0), -1 if it did not start (this one is in
    front again then). This program goes on beside it, and may start the next
-   once this one ended. */
+   once this one ended. Since kernel version 56 only the program in front
+   starts one (-1 for one beside, but one whose child in front has just
+   ended: its start waits until it is in front again, as Linux's fork right
+   after a child's exit), and -1 also when the process table is full (8
+   entries: the living, and the zombies whose status is not asked for yet;
+   as Linux's fork, EAGAIN). */
 int mx_proc_spawn(int argc, const char *args, u32 args_len, const char *swap);
 /* Kernel version 40: as mx_proc_spawn, the program's working directory dir
    (<mx/sif.h>: in the caller's, as mx_fio_chdir takes it); mx_proc_spawn
@@ -73,7 +78,13 @@ int mx_proc_spawn(int argc, const char *args, u32 args_len, const char *swap);
 int mx_proc_spawn_in(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
 /* The end of a program this one started: 1 and its exit status in *status
    (0: not wanted) when it ended (the last one only), 0 while it runs (only
-   with nohang; without, the thread waits for its end), -1 not such one. */
+   with nohang; without, the thread waits for its end), -1 not such one.
+   Since kernel version 56 an ended child is a zombie, as Linux's: its entry
+   (its status) is kept for a new start until this one has it here, was
+   told of its end by an event (mx_proc_events: as a Linux parent that
+   ignores SIGCHLD), or ends; then a new start may take it when the table
+   is full (until then it still answers here; Linux: ECHILD at once).
+   mx_proc_list does not list zombies. */
 int mx_proc_wait(int id, int *status, int nohang);
 /* End the program in front, as if it called mx_exit(status): 0, or -1 when
    id is not that one, is the caller, or cannot end without a restart. Its

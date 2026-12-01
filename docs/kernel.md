@@ -399,6 +399,32 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 56 (2026-12-01, mx OS plan step 9, part 3): zombies, and starts only from the front.
+- **Zombies.** An ended process's entry in the process table (`apps/mxos/ee/ptab.c`, 8 entries)
+  keeps its exit status for its parent, as Linux's zombie: a new start does not take it, nor its
+  number (`ksched_proc_new` skips it, `ptab_id_taken`), until the parent had it (`mx_proc_wait`:
+  `ptab_reap`), was told by `MX_EVENT_END` (`kmsg_post` took it: `ptab_told`, as a Linux parent
+  that ignores SIGCHLD), or ended itself (its zombies go with it; a process the kernel or the host
+  started has nobody to ask). A start takes a free entry, else the oldest reaped one, else the
+  oldest told one (`entry_for_start`). `mx_proc_list` lists the living only. The entry of a
+  process a restart ended without its end (the service before the restart) is used again by the
+  next with its number, as before.
+- **A full table.** When all 8 entries are living processes or zombies still to be asked for,
+  exec refuses the start ("no room in the process table", before it loads anything) and
+  `mx_proc_spawn` gives -1, as Linux's fork gives EAGAIN.
+- **Starts only from the front.** `mx_proc_spawn`, `mx_loader_launch` and
+  `mx_loader_launch_beside` start a program in front only for the program in front (the service
+  has its own way). One beside whose child in front has just ended (gone from the process list at
+  once, `ptab_end`, while the command thread still cleans up and has not put it in front again)
+  waits for that, then starts: as Linux's fork right after a child's exit. Before, such a start
+  went into the cleanup (`exec_park` took the ended child's state for its own) and the PS2 hung
+  (PCSX2 was too slow to show it): `k96_ends zombie` on the PS2.
+- A process beside is held while its core becomes pages (`core_split`), as at `core_join`, and
+  `kvm_front_gone` makes the space of the top one that waits live, not one beside's (whose space
+  is live only under its own ASID, `switch_to`).
+- `tests/ps2/k96_ends.c` (zombie, told; tell and kill as before), with and without the host
+  link's service, on PCSX2 and the PS2.
+
 Version 55 (2026-11-30, mx OS plan step 9, part 2): the same end for every process.
 - **Its end to its parent.** A process's end (`MX_EVENT_END`) goes to its parent by id, whatever
   the parent does: in front, waiting, paused or beside (before: to the process the stack gave it

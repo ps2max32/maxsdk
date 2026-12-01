@@ -9,7 +9,16 @@
        and comes in front again (the front history: C's giver B is gone)
      k96_ends.elf kill     (status 0 expected) this one (A) starts B in
        front and sleeps beside it; B ends A (mx_proc_kill of one beside), is
-       its grandparent's child then, and ends: the run's end is B's */
+       its grandparent's child then, and ends: the run's end is B's
+     k96_ends.elf zombie   (status 0 expected) zombies (kernel version 56, step 9, part 3):
+       without an event port, children that ended stay in the table until
+       this one has their status (mx_proc_wait); when it is full a start
+       fails, and one mx_proc_wait makes room again
+     k96_ends.elf told     (status 0 expected) with an event port, twelve
+       children one after another: told of each end, the table never fills
+   On the PS2 the zombie test's parent starts the next child at once, while
+   the kernel still cleans up after the last one: before version 56 that
+   start went into the cleanup and the PS2 hung. */
 #include "t.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
@@ -112,6 +121,50 @@ int main(int argc, char **argv) {
     for (;;) /* beside it, until B ends this one */
       mx_sleep_us(100000);
   }
+  if (argc > 2 && !strcmp(argv[1], "quick"))
+    return num(argv[2]); /* a child that ends at once */
+  if (argc > 1 && !strcmp(argv[1], "zombie")) {
+    CHECK(mx__kernel->version >= 56);
+    int ids[16], n = 0;
+    for (; n < 16; n++) {
+      ids[n] = spawn(argv[0], "quick", 10 + n);
+      if (ids[n] <= 0)
+        break;
+      for (int w = 0; w < 300 && entry(ids[n], 0); w++) /* its end, without asking its status */
+        mx_sleep_us(10000);
+    }
+    mx_printf("k96: %d children started before the table was full\n", n);
+    CHECK(n >= 2 && n < 16);
+    /* the first one's status: room again */
+    int st = -1;
+    CHECK_EQ(mx_proc_wait(ids[0], &st, 1), 1);
+    CHECK_EQ(st, 10);
+    int again = spawn(argv[0], "quick", 99);
+    CHECK(again > 0);
+    CHECK_EQ(mx_proc_wait(again, &st, 0), 1);
+    CHECK_EQ(st, 99);
+    for (int i = 1; i < n; i++) {
+      CHECK_EQ(mx_proc_wait(ids[i], &st, 1), 1);
+      CHECK_EQ(st, 10 + i);
+    }
+    return t_done("k96");
+  }
+  if (argc > 1 && !strcmp(argv[1], "told")) {
+    CHECK(mx__kernel->version >= 56);
+    int port = mx_port_create("k96.events");
+    CHECK(port >= 0);
+    CHECK_EQ(mx_proc_events(port), 0);
+    for (int i = 0; i < 12; i++) {
+      int c = spawn(argv[0], "quick", 20 + i);
+      CHECK(c > 0);
+      int p, st;
+      end_of(port, &p, &st);
+      CHECK_EQ(p, c);
+      CHECK_EQ(st, 20 + i);
+    }
+    mx_printf("k96: 12 children, each end told\n");
+    return t_done("k96");
+  }
   if (argc > 1 && !strcmp(argv[1], "tell")) {
     int port = mx_port_create("k96.events");
     CHECK(port >= 0);
@@ -133,6 +186,6 @@ int main(int argc, char **argv) {
     CHECK_EQ(f.id, me);
     return t_done("k96");
   }
-  mx_printf("k96: usage: k96_ends.elf tell|kill\n");
+  mx_printf("k96: usage: k96_ends.elf tell|kill|zombie|told\n");
   return 1;
 }
