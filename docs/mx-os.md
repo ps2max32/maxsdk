@@ -300,7 +300,9 @@ Retail PS2s have 32 MiB; never count on more.
     their priority (as Linux's SCHED_IDLE): a program beside or in the background gets the rest
     of each frame of a game that waits for its vsync, and nothing of one that never waits.
     `mx_front_give(id)` (version 58) gives the front to another process and goes on beside it
-    (`mx_proc_front` pauses the caller); when that one ends, the giver is in front again. A program that waits in the
+    (`mx_proc_front` pauses the caller); when that one ends, the giver is in front again.
+    `mx_proc_spawn_bg` (version 59) starts a program in the background: it runs beside the
+    caller from the first line of its main, and the caller stays in front. A program that waits in the
     background (a service, a shell beside a game) asks only for the hints it uses
     (`mx_proc_event_mask`, version 52), so that nothing else wakes it. While a program is not in front
     (it waits, runs beside, or is paused) its core's fast part is pages the program in front may

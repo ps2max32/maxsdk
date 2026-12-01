@@ -88,6 +88,11 @@ int mx_proc_front(int id) {
   int d = yield();
   return after(CALLV(24, proc_front, (id)), d);
 }
+int mx_proc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap) {
+  mx_debug_flush();
+  int d = yield();
+  return after(CALLV(59, proc_spawn_bg, (dir ? dir : "", argc, args, args_len, swap)), d);
+}
 int mx_front_give(int id) {
   int d = yield();
   return after(CALLV(58, front_give, (id)), d);

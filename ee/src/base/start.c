@@ -307,6 +307,14 @@ void mx__main(void) {
   for (void (**f)(void) = __init_array_start; f < __init_array_end; f++)
     (*f)();
 
+#ifdef MX_KERNEL
+  /* kernel version 59: one started in the background gives the front back
+     here, its main runs beside its starter */
+  if (mx__kernel && mx__kernel->version >= 59 &&
+      mx__kernel->size >= __builtin_offsetof(struct mxk_services, proc_main) + sizeof(void *) &&
+      mx__kernel->proc_main)
+    mx__kernel->proc_main();
+#endif
   int status = main(a->argc, a->argv);
   if (mx__libc_exit)
     mx__libc_exit(status); /* libmxc: atexit handlers, static destructors */

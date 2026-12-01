@@ -1221,8 +1221,9 @@ entirely.
         today's behaviour kept by the kernel as the default manager until c. In three parts:
         b1 the front given, the giver going on beside (kernel version 58, `mx_front_give`, done
         2026-12-01); b2 a spawn in the background (started in front, the front back to the
-        starter at once: invisible, the program's main not reached yet; loading straight into
-        the background later); b3 the manager and the rules (claim, release, take).
+        starter before its main: kernel version 59, `mx_proc_spawn_bg`, done 2026-12-01;
+        loading straight into the background later); b3 the manager and the rules (claim,
+        release, take).
      c. libgl and the frame pipeline claim; MXSHELL becomes the manager (the MXSHELL session's
         part: give a game the front, take it at the home button, stop or not); MXLINK the
         manager for a host's run; the kernel's front history and service exceptions go.

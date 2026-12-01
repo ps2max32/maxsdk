@@ -399,6 +399,18 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 59 (2026-12-01, mx OS plan step 9, part 3b, second of three): a start in the background.
+`proc_spawn_bg` (`mx_proc_spawn_bg(dir, ...)`) starts a program that runs beside the caller,
+which stays in front. The program is started in front as by `mx_proc_spawn` (exec marks it in the
+process table, `ptab_bg`, and does not turn the display off: the caller's picture stays), and
+gives the front back to its starter before its main: libmxk's start calls the new `proc_main`
+after the VM and the constructors, where the kernel (`kproc_main`) does `front_give` for it in
+its own thread. Its main runs beside from its first line. A program built before this version
+stays in front (no `proc_main`): rebuild it. Not yet: loading it straight into the background
+(the starter's frame pipeline yields for the moment of the two switches).
+`tests/ps2/k99_bg.c`: the starter in front again 10 ms after the start, the program beside at
+its main's first line.
+
 Version 58 (2026-12-01, mx OS plan step 9, part 3b, first of three): the front given.
 `front_give` (`mx_front_give(id)`): the program in front gives the front (the picture, sound,
 pads, pinned memory) to process `id` (one that waits, is paused or runs beside; not the service)

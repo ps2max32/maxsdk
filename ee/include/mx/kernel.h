@@ -21,7 +21,7 @@
 #include <mx/vm.h>
 
 #define MX_KERNEL_MAGIC 0x4c4e524bu /* "KRNL" */
-#define MX_KERNEL_VERSION 58
+#define MX_KERNEL_VERSION 59
 /* the PT_NOTE of a libmxk program (src/base/kstubs.c): name "MXK", this type,
    the version, the address of its mx__core_off */
 #define MXK_NOTE_TYPE 1
@@ -338,6 +338,10 @@ struct mxk_services {
   int (*perf_stop)(void);
   /* version 58: the front given to another, the caller going on beside (<mx/proc.h>) */
   int (*front_give)(int id);
+  /* version 59: a start in the background (<mx/proc.h>), and libmxk's call
+     before main (where such a one gives the front back) */
+  int (*proc_spawn_bg)(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
+  void (*proc_main)(void);
 };
 int mx__iop_write_phys(u32 iop, u32 src, u32 size);
 /* the kernel's own writer of the CRTC timing, used by mx_video_set in it

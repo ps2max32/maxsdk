@@ -110,6 +110,12 @@ int mx_proc_front(int id);
    the caller is in front again. 0, or -1 (not the one in front, id not
    there). */
 int mx_front_give(int id);
+/* Kernel version 59 (mx OS plan step 9, part 3b): start a program in the
+   background, as mx_proc_spawn_in (dir: its working directory in the
+   caller's, 0 or "": the caller's): its process (> 0), or -1. It runs
+   beside the caller, which stays in front (it is started in front and gives
+   the front back before its main: the caller's picture stays). */
+int mx_proc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
 
 /* Kernel version 15: the kernel's events to this process, as messages on
    one of its ports (<mx/msg.h>): from process 0, a struct mx_event each,
