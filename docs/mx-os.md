@@ -466,7 +466,9 @@ mx OS's own folders and ELFs are in capitals (the store installs its packages `m
 - Without the PC: start it from the shell. A test with `ps2client` connected can hide `host:` use:
   look for `open name host:` in the run's log, it must be absent.
 - A run ends when the program comes back to the kernel, however it ended: the kernel (or the host link's app beside it) prints the end marker
-  (`@@PS2TEST_END@@ status=N`) with its exit status. A game prints no marker of its own: the host
+  (`@@PS2TEST_END@@ status=N`) with its exit status. A program that leaves another running (it
+  ended beside a child in front) ends the run at that one's end, but with its own status, as a
+  shell's `$?` (since 2026-12-01). A game prints no marker of its own: the host
   would go away while the game still ends. `MX_TEST_END` is silent under the kernel. A program the kernel
   refuses (not an MXOS program) ends the run with status 127.
 - Quit must return to the shell with status 0. A crash ends with status 255, and the shell

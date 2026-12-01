@@ -7,15 +7,20 @@
        front, which starts C in front and ends at once, beside it: A is
        told of B's end (4), C is A's child now, and A is told of C's end (5)
        and comes in front again (the front history: C's giver B is gone)
-     k96_ends.elf kill     (status 0 expected) this one (A) starts B in
-       front and sleeps beside it; B ends A (mx_proc_kill of one beside), is
-       its grandparent's child then, and ends: the run's end is B's
+     k96_ends.elf kill     (status 0 expected) this one (T) starts A, which
+       starts B in front and sleeps beside it; B ends A (mx_proc_kill of one
+       beside), is T's child then, and ends: T is told of A's end (7) and
+       then of B's (0; a run's status is its program's own, so T checks)
      k96_ends.elf zombie   (status 0 expected) zombies (kernel version 56, step 9, part 3):
        without an event port, children that ended stay in the table until
        this one has their status (mx_proc_wait); when it is full a start
        fails, and one mx_proc_wait makes room again
      k96_ends.elf told     (status 0 expected) with an event port, twelve
        children one after another: told of each end, the table never fills
+     k96_ends.elf orphan   (status 3 expected) this one starts B in front and
+       ends at once with status 3, beside it; B ends 300 ms later with 0: a
+       host's run (the host link's service) ends at B's end, with this one's
+       status, not B's
    On the PS2 the zombie test's parent starts the next child at once, while
    the kernel still cleans up after the last one: before version 56 that
    start went into the cleanup and the PS2 hung. */
@@ -115,11 +120,35 @@ int main(int argc, char **argv) {
     CHECK_EQ(mx_proc_kill(a, 7), -1); /* gone */
     return t_done("k96");
   }
-  if (argc > 1 && !strcmp(argv[1], "kill")) {
+  if (argc > 1 && !strcmp(argv[1], "victim")) {
     int b = spawn(argv[0], "killer", me);
     CHECK(b > 0);
     for (;;) /* beside it, until B ends this one */
       mx_sleep_us(100000);
+  }
+  if (argc > 1 && !strcmp(argv[1], "kill")) {
+    int port = mx_port_create("k96.events");
+    CHECK(port >= 0);
+    CHECK_EQ(mx_proc_events(port), 0);
+    int a = spawn(argv[0], "victim", me);
+    CHECK(a > 0);
+    int p1, s1, p2, s2;
+    end_of(port, &p1, &s1);
+    end_of(port, &p2, &s2);
+    mx_printf("k96: T (%d): A (%d) ended with %d, then %d with %d\n", me, p1, s1, p2, s2);
+    CHECK_EQ(p1, a);
+    CHECK_EQ(s1, 7);
+    CHECK(p2 > 0 && p2 != a);
+    CHECK_EQ(s2, 0);
+    return t_done("k96");
+  }
+  if (argc > 2 && !strcmp(argv[1], "late")) {
+    mx_sleep_us(300000);
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "orphan")) {
+    CHECK(spawn(argv[0], "late", 0) > 0);
+    return 3;
   }
   if (argc > 2 && !strcmp(argv[1], "quick"))
     return num(argv[2]); /* a child that ends at once */
@@ -186,6 +215,6 @@ int main(int argc, char **argv) {
     CHECK_EQ(f.id, me);
     return t_done("k96");
   }
-  mx_printf("k96: usage: k96_ends.elf tell|kill|zombie|told\n");
+  mx_printf("k96: usage: k96_ends.elf tell|kill|zombie|told|orphan\n");
   return 1;
 }

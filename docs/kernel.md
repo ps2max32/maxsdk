@@ -399,6 +399,14 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+The run's status (2026-12-01, no new version): the end marker gives the exit status of the
+program the host (or the kernel) started, also when a process it left ended after it (one it
+started in front while it ended beside: an orphan, the kernel's or the service's child then).
+Before, the last process's status ended the run: a test that failed beside its child passed
+with the child's 0. The kernel keeps it in the process table (`ptab_top_status`: the last end of
+a process started with no program as its parent, kept over a restart); the host link's service
+(MXLINK) keeps its run's program's. `tests/ps2/k96_ends.c` orphan (status 3).
+
 Version 57 (2026-12-01, mx OS plan step 9, part 3a): the front first. A thread of a process not
 in front runs only when every thread of the one in front and of the kernel waits, whatever its
 priority, as Linux's SCHED_IDLE against real time (ksched.c's `rank`: a priority of its own
