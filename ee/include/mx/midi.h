@@ -11,7 +11,8 @@
 
    The bank is tools/sf2bank's file, made from a SoundFont 2 file:
      sf2bank [-r maxrate] in.sf2 out.bnk
-   (e.g. TimGM6mb, GPL-2: 1.7 MB of SPU RAM with -r 32000). What the SPU2
+   (e.g. TimGM6mb, GPL-2: 1.7 MB of ADPCM with -r 32000, of which a song
+   takes its part). What the SPU2
    cannot do is not in it: filters, LFOs, modulators.
 
    Songs: format 0 and 1, at most 64 tracks. Notes, program change, pitch bend
@@ -25,15 +26,21 @@
 
 #include <mx/types.h>
 
-/* Load bank (size bytes, the file): its samples into SPU RAM, its tables into
-   IOP memory. bank stays in use (read again when another program took the SPU
-   RAM) until mx_midi_free. mx_snd_init first. 0, < 0: not a bank, or no room. */
+/* Take bank (size bytes, the file) for the songs: it stays in use until
+   mx_midi_free. Nothing of it goes to SPU RAM yet: each song gets a bank of
+   its own (mx_midi_song). mx_snd_init first. 0, < 0: not a bank. */
 int mx_midi_load(const void *bank, u32 size);
 /* Stop the song and free it and the bank. */
 void mx_midi_free(void);
 
 /* Hand over a song (copied to IOP memory; the one before is stopped and
-   freed). 0, < 0: not one, or no room. */
+   freed), with the part of the bank it plays: the presets of its programs,
+   their zones of the keys it strikes and those zones' samples, into SPU RAM
+   (a song of a General MIDI bank takes a fraction of the bank: room for the
+   program's samples beside it) and IOP memory; kept when the song before
+   played the same (read again when another program took the SPU RAM). 0;
+   -2: no room in SPU RAM (free samples and hand it over again); other < 0:
+   not a song, or no room on the IOP. */
 int mx_midi_song(const void *smf, u32 size);
 /* Play it from its start; loop: from the start again at its end. */
 int mx_midi_play(int loop);

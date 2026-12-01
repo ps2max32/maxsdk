@@ -62,9 +62,9 @@ Moving the synthesiser alone gains nothing, as the messages would still come onc
 
 ## Interface
 
-    int  mx_midi_load(const void *bank, u32 size);       /* as now; the tables go to the IOP */
+    int  mx_midi_load(const void *bank, u32 size);       /* kept in EE memory */
     void mx_midi_free(void);
-    int  mx_midi_song(const void *smf, u32 size);        /* upload; replaces the song */
+    int  mx_midi_song(const void *smf, u32 size);        /* upload with the song's part of the bank */
     int  mx_midi_play(int loop);
     void mx_midi_stop(void);
     void mx_midi_pause(int on);
@@ -130,3 +130,6 @@ added for the EE's synthesiser: they go with it unless another user is found.
 - Doom keeps OPL until Duke's music is good.
 - No legacy interface: all users are in our own repos and are changed.
 - The kernel parts of Lifetime: agreed (kernel 48).
+- A song's own bank (2026-12-01): the EE hands mxsnd only the presets, zones of the struck keys
+  and samples a song plays (Duke's songs: 26 to 441 KB, typically 110 KB, of TimGM6mb's 1.7 MB),
+  so a game's sound effects fit in SPU RAM beside the music.
