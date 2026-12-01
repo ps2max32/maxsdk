@@ -1174,22 +1174,58 @@ entirely.
    - Who comes in front after an end follows a front history (the process that gave the
      front, else the shell), not the stack.
    - An END event goes to the process's parent by id.
-3. **A start without the front.**
-   - `mx_proc_spawn` gets a background flag. Paused is a property of its own.
-   - The service becomes a background process the kernel starts at boot. Its own spawn path
-     and its exceptions in exec.c and main.c go.
-   - A background process runs below the front's priorities and never touches the graphics
-     path, sound or pads (the drawing interrupt lines are already filtered for processes not
-     in front).
-   - Its progress goes to the shell as messages on a port of the shell's (`<mx/msg.h>`), not
-     through the kernel, as Linux's desktops do it over D-Bus: the shell shows it (a toast, its
-     history), and a cancel goes back the same way. The games' converters (game.ini `setup=`)
-     use this.
-   - Zombies, as Linux's: an ended process's entry (its exit status) stays until its parent has
-     it (`mx_proc_wait`) or itself ended; the table no longer gives an ended entry to the next
-     start while that may still be asked for. Done 2026-12-01 as kernel version 56 (kernel.md),
-     with a full table refusing a start and starts only from the front (one beside whose
-     child just ended waits for the cleanup: before, its start went into it and the PS2 hung).
+3. **The front is claimed; a manager in user space decides (as Linux's DRM master and
+   logind).** Decided 2026-12-01 (user, option 3). Done before it: zombies (kernel version 56,
+   kernel.md), a full table refusing a start, starts only from the front.
+   - What Linux does. The kernel has no foreground: one process at a time is DRM master (the
+     picture) and input devices can be taken away (`EVIOCREVOKE`); who gets them is a user-space
+     process's policy (systemd-logind between sessions, the compositor within one; on Android
+     the activity manager), which tells the processes (PauseDevice/ResumeDevice, onPause). Every
+     process starts without them; one that loses them goes on running unless user space stops it
+     (SIGSTOP). Without logind or a compositor a program opens the screen itself, and when no one
+     has it the kernel's console (fbcon) shows.
+   - MXOS the same way. The kernel only keeps who owns the front (the GS and the picture, sound,
+     pads, pinned memory and the core as large TLB pages), makes the switch, and tells. Calls:
+     - claim the front: granted when it is free, or when the manager gave it to the caller;
+     - release it;
+     - (manager only) give it to process X, take it back;
+     - become the manager (one at a time; it ends with its process).
+     The end of the owner frees the front and tells the manager (`MX_EVENT_END` already). The
+     home button is an event to the manager (`MX_EVENT_HOME`), no longer the kernel's switch.
+   - Without a manager (no MXSHELL: a host's run, INIT/RC.SH, another loader) a claim of a free
+     front is granted: a game started so opens the screen and has it, and frees it at its end.
+     When no one has the front the kernel's text screen shows (as fbcon). The home button does
+     nothing then; the kernel's pad combination that ends a program stays. Standalone programs
+     (libmx) do not use the kernel and are not affected.
+   - A start never gives the front: `mx_proc_spawn` starts a process beside, all the same (no
+     background flag). The shell spawns a game, then gives it the front; a converter it does not.
+     libgl's and maxsdk's frame pipeline claim the front when they open the screen, so a program
+     only needs a rebuild; one that never draws never claims it.
+   - Stopping a process (its threads held, as paused today) is its own call, apart from the
+     front (Linux's SIGSTOP/SIGCONT): the manager decides whether a game that loses the front
+     stops or goes on.
+   - Priorities: the owner's threads above every other process's (the others as SCHED_IDLE
+     against real time); the kernel's own threads above all. A game that sleeps until its vsync
+     leaves the rest of each frame to the others; one that never sleeps starves them, as Linux's
+     real-time.
+   - What goes from the kernel: the front history (`ptab_giver`, `exec_park_next`), the
+     service's own spawn path and exceptions (MXLINK becomes an ordinary process, and the
+     manager for a host's run when no shell is one), "the shell waits/stays" special cases.
+     What stays: the switch itself (`core_join`/`core_split`, pinning, the picture's handover),
+     the home button as an event.
+   - Steps, each a kernel version with kernel.md and mx-os.md, tested on PCSX2 and both PS2s:
+     a. Priorities: threads of processes not in front strictly below the front's (alone it
+        already helps every case; step 7's timedemo with MXLINK and the shell beside).
+     b. Spawn without the front, and claim/release/give/take/manager calls (`<mx/proc.h>`), with
+        today's behaviour kept by the kernel as the default manager until c.
+     c. libgl and the frame pipeline claim; MXSHELL becomes the manager (the MXSHELL session's
+        part: give a game the front, take it at the home button, stop or not); MXLINK the
+        manager for a host's run; the kernel's front history and service exceptions go.
+     d. Stop/continue apart from the front.
+   - Progress of a background process (the games' converters, game.ini `setup=`) goes to the
+     shell as messages on a port of the shell's (`<mx/msg.h>`), not through the kernel (as
+     desktops do over D-Bus): the shell shows it (a toast, its history), a cancel goes back the
+     same way.
 
 Decided 2026-11-30 (user): closer to a real OS such as Linux is always good, as long as it costs
 the program in front no speed. Where MXOS differs from Linux, that is the reason: the front (its
