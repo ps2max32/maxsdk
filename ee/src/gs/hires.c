@@ -582,9 +582,14 @@ int mx_hires_init(const struct mx_video_mode *m, u32 w, u32 hgt, u32 psm, void *
   h.strip_pages = fbw * h.strip_h / h.page_h;
   /* the last strip's ZBP is n - 1 strips below the buffer (pass_chain): the buffer
      that high; the pages below it stay free for textures. The last strip has the
-     pages of its lines only (540 lines in strips of 128: 28, a row of pages) */
+     pages of its lines only (540 lines in strips of 128: 28, a row of pages), but
+     at least a strip's: the strip before it writes its Z there, a whole strip's
+     lines (PAL's 256 lines in 24 bits: strips of 96, the last 64; that Z went 32
+     lines past the buffer, over what follows it: libgl's CLUTs). With a Z strip
+     of its own no strip's Z is in another's pages */
   u32 last_rows = (hgt - (h.npass - 1) * h.strip_h + h.page_h - 1) / h.page_h;
-  h.pages = (h.npass - 1) * h.strip_pages + last_rows * fbw;
+  u32 last_strip_rows = !cfg_own_z && last_rows < h.strip_h / h.page_h ? h.strip_h / h.page_h : last_rows;
+  h.pages = (h.npass - 1) * h.strip_pages + last_strip_rows * fbw;
   own_z = cfg_own_z;
   /* with a Z strip of its own the buffer starts GS memory and the strip follows it */
   u32 fbp = mx_vram_alloc_at(own_z ? 0 : (h.npass - 1) * h.strip_pages, h.pages);
@@ -614,7 +619,7 @@ int mx_hires_init(const struct mx_video_mode *m, u32 w, u32 hgt, u32 psm, void *
     spare_fb = spare_fb_n = spare_z = spare_z_n = 0;
   } else if (widths) {
     u32 hfbw = w / 2 / 64, hsp = hfbw * h.strip_h / h.page_h;
-    u32 hpages = (h.npass - 1) * hsp + last_rows * hfbw;
+    u32 hpages = (h.npass - 1) * hsp + last_strip_rows * hfbw;
     lay[L_FULL].fbp = fbp, lay[L_FULL].fbw = fbw, lay[L_FULL].w = w, lay[L_FULL].strip_pages = h.strip_pages;
     lay[L_FRONT].fbp = fbp, lay[L_END].fbp = fbp + h.pages - hpages;
     lay[L_FULL].ox = h.rt.ox;
