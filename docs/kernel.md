@@ -399,6 +399,45 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 61 (2026-12-02, mx OS plan step 9, part 3c1): the front free. The kernel keeps no front
+history: when the program in front ends, nobody comes in front by the kernel's choice.
+- **The end.** main.c's `program_ended`: the parent is told (`end_told`), its `mx_proc_wait`
+  woken once the kernel is done (`ptab_wait_wake`), and while a process (not the service) runs
+  beside, the front stays free: the kernel's text screen, `state=ready`. With only the service
+  (or nothing) left, as before: the run's end, the shell. A process paused by the home button
+  does not count; the kernel starts the shell only when none runs (`exec_shell_parked`).
+- **Claimed.** A claim (`front_claim`) of a free front is granted to any process. The frame code
+  and the sound of a process beside already waited in `front_wait` until it was in front; now,
+  while the front is free, it claims it there (the service does not), as a program opens the
+  screen when no one has it: a shell that draws after its game's end is in front again without a
+  rebuild. The command thread brings it in from the free front (`front_from_free`:
+  `exec_park_top` moves its record to the top, `exec_unpark(0, 0)`, no end to tell).
+- **Released.** `front_release` without a manager leaves the front free: the caller parks itself
+  beside (`exec_park(1)` in its own thread, as a start beside does) and the command thread
+  shows the text screen (`free_now`).
+- **Starts.** Every starter goes on beside its program: `mxlink_launch` and
+  `mxlink_launch_beside` (`mx_loader_launch*`) are a spawn and a wait, and claim the free front
+  back after it, as they promise. One beside starts only when the front is free (it claims it
+  first) or it is in front. `exec_elf`'s parent: the starter, else the service (the kernel's own
+  starts), not the top of the list.
+- **No pause.** `mx_proc_front` and the kill of a paused process leave the caller beside, running
+  (before: paused); only the home button pauses the game.
+- `mx_proc_wait` works from the process table alone (`kproc_wait`), wherever the caller is; a
+  process counts as ended for it only once the kernel is done with it (`ptab_done`, set with
+  `ptab_wait_wake`): the host link's start right after its kill of the shell ran into the shell's
+  end and froze the EE on the PS2.
+- With the front free no process ranks as the front's (`ksched.c`'s `rank`: the number of the one
+  that ended no longer counts), and the space live while none beside runs is the kernel's
+  (`exec_front_space`): a space beside left live at its end was never freed
+  (`mx__vm_space_free` keeps the live one), one a run, until the sixth start failed.
+- A starter's record of its child (`park.child`) is cleared for each start and at an end beside
+  (before only at an end in front): the host link took the last run's process for the next one's
+  and waited for it, without the run's end marker.
+- Gone: `ptab_giver`, `exec_park_next`, `park.child`'s `last_child` record.
+Tests changed with it: `k100_front` (nomgr: a release frees the front, the parent claims it),
+`k94_coreout` and `k49_three` (claim after the child's end; k49: no pause), `vm32_side` (claims
+the front for its vblanks when it ran beside).
+
 Version 60 (2026-12-01, mx OS plan step 9, part 3b, third of three): the front's manager. Who is
 in front is decided in user space, as Linux's logind and compositor do; a switch never pauses:
 the one that loses the front goes on beside (below the front, version 57).
@@ -409,7 +448,7 @@ the one that loses the front goes on beside (below the front, version 57).
 - `front_claim`: the front to the caller; for the manager, and without one for an ancestor of
   the one in front (a shell from its game).
 - `front_release`: the one in front gives it up: to the manager, without one to the one that
-  gave it the front (`ptab_giver_of`).
+  gave it the front (`ptab_giver_of`; since version 61 the front is free).
 All go through the command thread's switch with `keep` (version 58). Not yet (step c): the
 manager told of each switch and of the home button, the front free at an end for the manager to
 give; until then the kernel keeps its own rules after an end (the front history) and at the

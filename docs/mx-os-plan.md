@@ -1226,7 +1226,19 @@ entirely.
         release, take: kernel version 60, done 2026-12-01).
      c. libgl and the frame pipeline claim; MXSHELL becomes the manager (the MXSHELL session's
         part: give a game the front, take it at the home button, stop or not); MXLINK the
-        manager for a host's run; the kernel's front history and service exceptions go.
+        manager for a host's run; the kernel's front history and service exceptions go. In
+        three parts:
+        c1 the front free (kernel version 61, done 2026-12-02): no front history; an end leaves
+           the front free (the text screen) and any process may claim it; the frame and sound
+           code of one beside claims it there (`front_wait`), so today's shell gets it back after
+           its game without a rebuild; starters go on beside (no pause), `mx_loader_launch*`
+           claim the front back after their wait; a release without a manager frees it.
+        c2 MXLINK an ordinary process: host runs started in the background and given the front
+           by MXLINK as the manager for them; the service's own spawn path and exceptions go.
+        c3 the manager in charge: libgl and the frame pipeline claim explicitly when they open
+           the screen; `mx_proc_spawn` starts beside; the home button an event to the manager
+           (the kernel's switch to the shell goes); MXSHELL the manager (with the MXSHELL
+           session).
      d. Stop/continue apart from the front.
    - Progress of a background process (the games' converters, game.ini `setup=`) goes to the
      shell as messages on a port of the shell's (`<mx/msg.h>`), not through the kernel (as

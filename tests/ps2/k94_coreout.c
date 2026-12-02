@@ -5,7 +5,8 @@
    oldest pages: the parent's fast part first, to the swap file. Meanwhile the
    parent reads its buffer again every half second (its pages come back by
    faults, beside), and once more when the child ended and its core is whole
-   again where it was. Needs a swap file.
+   again where it was (since kernel version 61 after its claim of the free
+   front). Needs a swap file.
      k94_coreout.elf     (status 0 expected; PCSX2: MXSWAPCFG="host:t.swp 64",
                           the PS2: HOSTSWAP="host:t.swp 64") */
 #include "t.h"
@@ -84,6 +85,8 @@ int main(int argc, char **argv) {
             rounds, bad, least, v.swap_ins, v.swap_outs);
   CHECK_EQ(bad, 0);
   CHECK(rounds >= 1);
+  /* the front free after its end (kernel version 61): this one claims it */
+  CHECK_EQ(mx_front_claim(), 0);
   u32 after = check();
   m = self_mem();
   mx_printf("k94: in front again: %u words wrong; core %u (fast %u)\n", after, m.core, m.fast);

@@ -8,7 +8,8 @@
        front (mx_front_give) and claims it back
      k100_front.elf nomgr   (status 0 expected) no manager: A, B's parent,
        claims the front from B; B cannot (not A's ancestor) and cannot give
-       it up (not in front); after A gave B the front, B gives it up to A
+       it up (not in front); after A gave B the front, B gives it up: the
+       front is free (kernel version 61), and A claims it
    B serves A's commands on its port, its result and both states back. */
 #include "t.h"
 #include <mx/kernel.h>
@@ -43,7 +44,7 @@ static int cmd(int c) {
   } while (0)
 
 int main(int argc, char **argv) {
-  CHECK(mx__kernel && mx__kernel->version >= 60);
+  CHECK(mx__kernel && mx__kernel->version >= 61);
   int me = mx_proc_self();
   if (argc > 1 && !strcmp(argv[1], "b")) {
     int port = mx_port_create("k100.b");
@@ -115,7 +116,10 @@ int main(int argc, char **argv) {
     CHECK_EQ(cmd(C_RELEASE), -1); /* not in front */
     CHECK_EQ(mx_front_give(b), 0);
     FRONT_IS(b, a);
-    CHECK_EQ(cmd(C_RELEASE), 0); /* to the one that gave it */
+    CHECK_EQ(cmd(C_RELEASE), 0); /* the front free (kernel version 61) */
+    CHECK_EQ(state_of(b), MX_PROC_BESIDE);
+    CHECK_EQ(state_of(a), MX_PROC_BESIDE);
+    CHECK_EQ(mx_front_claim(), 0); /* a free front: anyone's */
     FRONT_IS(a, b);
   }
   CHECK_EQ(cmd(C_EXIT), 0);

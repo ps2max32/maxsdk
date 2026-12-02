@@ -1,7 +1,9 @@
 /* mx OS plan step 4d: three processes take turns in front. This program (A)
-   starts B in front, brings itself in front (B paused), starts C in front,
-   then brings B in front (C paused). B ends: C is in front again; C ends:
-   A is. A then asks for both exit statuses. Started by mxlink:
+   starts B in front, brings itself in front, starts C in front, then brings
+   B in front. Since kernel version 61 (mx OS plan step 9, part 3c1) a switch
+   pauses none (the one that loses the front goes on beside) and an end
+   leaves the front free: after B's and C's ends A claims it. A asks for both
+   exit statuses. Started by mxlink:
      k49_three.elf host:vm32_side.elf     (status 0 expected; B and C are both
        that program) */
 #include "t.h"
@@ -39,29 +41,29 @@ int main(int argc, char **argv) {
   int b = mx_proc_spawn(argc - 1, args, n, 0);
   CHECK(b > 0);
   mx_sleep_us(200000);
-  CHECK_EQ(mx_proc_front(a), 0); /* B paused */
+  CHECK_EQ(mx_proc_front(a), 0); /* B beside */
   int c = mx_proc_spawn(argc - 1, args, n, 0);
   CHECK(c > 0);
   mx_printf("k49: A %d, B %d, C %d\n", a, b, c);
   mx_sleep_us(200000);
   CHECK_EQ(state_of(a), MX_PROC_BESIDE);
-  CHECK_EQ(state_of(b), MX_PROC_WAITING);
+  CHECK_EQ(state_of(b), MX_PROC_BESIDE);
   CHECK_EQ(state_of(c), MX_PROC_FRONT);
-  CHECK_EQ(mx_proc_front(b), 0); /* C paused, B in front */
+  CHECK_EQ(mx_proc_front(b), 0); /* C beside, B in front */
   CHECK_EQ(state_of(b), MX_PROC_FRONT);
-  CHECK_EQ(state_of(c), MX_PROC_WAITING);
+  CHECK_EQ(state_of(c), MX_PROC_BESIDE);
   /* B ends, then C, then this one is in front: wait for each */
   int st = -1;
   while (mx_proc_wait(b, &st, 1) == 0)
     mx_sleep_us(50000);
   CHECK_EQ(st, 0);
   mx_printf("k49: B ended; C %d\n", state_of(c));
-  CHECK_EQ(state_of(c), MX_PROC_FRONT);
+  CHECK(state_of(c) == MX_PROC_BESIDE || state_of(c) == MX_PROC_FRONT); /* it runs */
   while (mx_proc_wait(c, &st, 1) == 0)
     mx_sleep_us(50000);
   CHECK_EQ(st, 0);
-  while (state_of(a) != MX_PROC_FRONT)
-    mx_sleep_us(50000);
+  CHECK_EQ(mx_front_claim(), 0); /* the front free */
+  CHECK_EQ(state_of(a), MX_PROC_FRONT);
   mx_printf("k49: C ended; A in front\n");
   return t_done("k49");
 }

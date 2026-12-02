@@ -2,9 +2,12 @@
    process runs beside it (k31_beside): each time it waits the other's thread
    runs, and its memory in VM and in core, its ASID, VU0's registers and its
    own interrupt handlers (a vblank counter, mx_sleep_us's timer) stay its
-   own. 300 rounds of 5 ms. */
+   own. 300 rounds of 5 ms; then, with fewer than 60 vblanks (it ran beside),
+   it claims the front once that is free. */
 #include "t.h"
 #include <mx/irq.h>
+#include <mx/kernel.h>
+#include <mx/proc.h>
 #include <mx/thread.h>
 
 #define N 4096
@@ -62,6 +65,12 @@ int main(void) {
     bad_asid += asid() != a;
     if (r % 100 == 99)
       mx_printf("vm32: round %u, %u vblanks\n", r + 1, vblanks);
+  }
+  /* its interrupts are the front's: run beside (kernel version 61: a
+     switch pauses none), it claims the front once that is free */
+  for (u32 w = 0; w < 250 && vblanks < 60 && mx__kernel && mx__kernel->version >= 61; w++) {
+    mx_front_claim();
+    mx_sleep_us(20000);
   }
   mx_irq_intc(MX_INTC_VBON, 0, 0);
   mx_printf("vm32: %u vblanks; changed: %u words, %u VU0 registers, %u ASIDs\n", vblanks,

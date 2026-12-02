@@ -129,9 +129,9 @@ int mx_front_take(int id);
    ancestor of the one in front (a shell from its game). 0 (also when it is
    in front already), or -1. */
 int mx_front_claim(void);
-/* The one in front gives the front up: to the manager, without one to the
-   one that gave it the front; it goes on beside. 0, or -1 (not in front,
-   nobody to take it). */
+/* The one in front gives the front up: to the manager, without one (kernel
+   version 61) the front is free: the kernel's text screen until a process
+   claims it. It goes on beside. 0, or -1 (not in front). */
 int mx_front_release(void);
 
 /* Kernel version 15: the kernel's events to this process, as messages on

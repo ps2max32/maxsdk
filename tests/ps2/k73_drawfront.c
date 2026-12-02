@@ -2,7 +2,8 @@
    plan step 6, part 4): this program counts the vblank's start with a
    handler of its own, then starts itself as a child, which is in front
    for a second while this one runs beside it, and counts again once it is
-   in front again. Beside, its handler is not called (before, a shell
+   in front again (since kernel version 61: after its claim of the front,
+   which the child's end left free). Beside, its handler is not called (before, a shell
    beside a game got the game's GS, VIF and DMA interrupts); in front it
    is, about 50 or 60 times a second.
      k73_drawfront.elf     (status 0 expected) */
@@ -40,6 +41,8 @@ int main(int argc, char **argv) {
   CHECK_EQ(mx_proc_wait(id, &st, 0), 1);
   CHECK_EQ(st, 5);
   u32 beside = vblanks - b0;
+  if (mx__kernel->version >= 61)
+    CHECK_EQ(mx_front_claim(), 0); /* the front free */
 
   u32 f0 = vblanks;
   mx_sleep_us(500000);
