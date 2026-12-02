@@ -405,7 +405,7 @@ too. `apps/mxshell/package-games.sh` writes this layout.
 
 The game data is the user's, not the program's: an update or a removal of the program (the store,
 `apps/mxstore` docs/index-format.md) leaves it alone. A game names where it is with `data=`, in its
-own game.ini (the one of its package, e.g. `apps/quake1/ps2/game.ini`): a directory below its own,
+own game.ini (the one of its package, e.g. `games/quake1/ps2/game.ini`): a directory below its own,
 or `../DATA/<name>` for data that several games may read (Quake: `../DATA/quake`).
 `{data}` in `args=` is that path as written (relative: the game runs in its own directory; `.`
 without `data=`), so the engine is told with its own option:

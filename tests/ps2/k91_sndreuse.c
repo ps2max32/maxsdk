@@ -1,5 +1,5 @@
 /* Quake 3's way with a looping sound after another program wrote SPU RAM
-   (apps/quake3/code/ps2/snd_ps2.c): the loop plays as a channel; a child
+   (games/quake3/code/ps2/snd_ps2.c): the loop plays as a channel; a child
    with music ends; the loop's sample is lost, freed and loaded again by a
    thread of its own; the loop plays again, then goes quiet (volume 0) and
    stops. Then a copy that waits for the front over another switch: the
