@@ -116,6 +116,23 @@ int mx_front_give(int id);
    beside the caller, which stays in front (it is started in front and gives
    the front back before its main: the caller's picture stays). */
 int mx_proc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
+/* Kernel version 60 (mx OS plan step 9, part 3b): who is in front, decided
+   in user space as Linux's logind and compositor do. A switch never pauses:
+   the one that loses the front goes on beside (below the front). */
+/* The caller becomes the front's manager: 0, or -1 when another one is.
+   The role ends with its process. */
+int mx_front_manager(void);
+/* The manager only: the front to process id (one that waits, is paused or
+   runs beside, not the service; the manager itself too). 0, or -1. */
+int mx_front_take(int id);
+/* The front to the caller: allowed for the manager, and without one for an
+   ancestor of the one in front (a shell from its game). 0 (also when it is
+   in front already), or -1. */
+int mx_front_claim(void);
+/* The one in front gives the front up: to the manager, without one to the
+   one that gave it the front; it goes on beside. 0, or -1 (not in front,
+   nobody to take it). */
+int mx_front_release(void);
 
 /* Kernel version 15: the kernel's events to this process, as messages on
    one of its ports (<mx/msg.h>): from process 0, a struct mx_event each,

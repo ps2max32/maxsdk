@@ -97,6 +97,13 @@ int mx_front_give(int id) {
   int d = yield();
   return after(CALLV(58, front_give, (id)), d);
 }
+int mx_front_manager(void) { return CALLV(60, front_manager, ()); }
+int mx_front_take(int id) { return CALLV(60, front_take, (id)); }
+int mx_front_claim(void) { return CALLV(60, front_claim, ()); }
+int mx_front_release(void) {
+  int d = yield();
+  return after(CALLV(60, front_release, ()), d);
+}
 int mx_proc_events(int port) { return CALLV(15, proc_events, (port)); }
 int mx_proc_event_mask(u32 hints) { return CALLV(52, proc_event_mask, (hints)); }
 int mx_perf_start(const struct mx_perf_conf *c) { return CALLV(54, perf_start, (c)); }

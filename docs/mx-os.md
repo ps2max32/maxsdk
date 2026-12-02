@@ -302,7 +302,11 @@ Retail PS2s have 32 MiB; never count on more.
     `mx_front_give(id)` (version 58) gives the front to another process and goes on beside it
     (`mx_proc_front` pauses the caller); when that one ends, the giver is in front again.
     `mx_proc_spawn_bg` (version 59) starts a program in the background: it runs beside the
-    caller from the first line of its main, and the caller stays in front. A program that waits in the
+    caller from the first line of its main, and the caller stays in front. Since version 60 one
+    process may be the front's manager (`mx_front_manager`, as Linux's logind): it moves the front
+    (`mx_front_take`); a program gives it up with `mx_front_release` (to the manager, or to the
+    one that gave it the front) and `mx_front_claim` takes it (the manager, or without one an
+    ancestor of the one in front). The one that loses the front goes on beside. A program that waits in the
     background (a service, a shell beside a game) asks only for the hints it uses
     (`mx_proc_event_mask`, version 52), so that nothing else wakes it. While a program is not in front
     (it waits, runs beside, or is paused) its core's fast part is pages the program in front may

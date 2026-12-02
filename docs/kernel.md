@@ -399,6 +399,22 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 60 (2026-12-01, mx OS plan step 9, part 3b, third of three): the front's manager. Who is
+in front is decided in user space, as Linux's logind and compositor do; a switch never pauses:
+the one that loses the front goes on beside (below the front, version 57).
+- `front_manager` (`mx_front_manager`): the caller becomes the manager; one at a time, the role
+  ends with its process (main.c's `front_mgr`, checked alive in the process table).
+- `front_take(id)`: the manager only; the front to `id` (one that waits, is paused or runs
+  beside; not the service), the one in front beside.
+- `front_claim`: the front to the caller; for the manager, and without one for an ancestor of
+  the one in front (a shell from its game).
+- `front_release`: the one in front gives it up: to the manager, without one to the one that
+  gave it the front (`ptab_giver_of`).
+All go through the command thread's switch with `keep` (version 58). Not yet (step c): the
+manager told of each switch and of the home button, the front free at an end for the manager to
+give; until then the kernel keeps its own rules after an end (the front history) and at the
+home button. `tests/ps2/k100_front.c` (mgr, nomgr).
+
 Version 59 (2026-12-01, mx OS plan step 9, part 3b, second of three): a start in the background.
 `proc_spawn_bg` (`mx_proc_spawn_bg(dir, ...)`) starts a program that runs beside the caller,
 which stays in front. The program is started in front as by `mx_proc_spawn` (exec marks it in the
