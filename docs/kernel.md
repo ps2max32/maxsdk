@@ -402,8 +402,13 @@ VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on 
 Version 61 (2026-12-02, mx OS plan step 9, part 3c1): the front free. The kernel keeps no front
 history: when the program in front ends, nobody comes in front by the kernel's choice.
 - **The end.** main.c's `program_ended`: the parent is told (`end_told`), its `mx_proc_wait`
-  woken once the kernel is done (`ptab_wait_wake`), and while a process (not the service) runs
-  beside, the front stays free: the kernel's text screen, `state=ready`. With only the service
+  woken once the kernel is done (`ptab_wait_wake`). Without a manager the program's starter, when
+  it is still there (beside or paused), has the front again, as a shell has the terminal after
+  its job (`front_from_free`; until part 3c3 lets the manager decide): today's MXSHELL sets up
+  its graphics again after its game before its next frame, waiting for interrupts that only the
+  front gets, and its screen stayed black when the front was left free. Otherwise, while a
+  process (not the service) runs beside, the front stays free: the kernel's text screen,
+  `state=ready`. With only the service
   (or nothing) left, as before: the run's end, the shell. A process paused by the home button
   does not count; the kernel starts the shell only when none runs (`exec_shell_parked`).
 - **Claimed.** A claim (`front_claim`) of a free front is granted to any process. The frame code
@@ -435,8 +440,9 @@ history: when the program in front ends, nobody comes in front by the kernel's c
   and waited for it, without the run's end marker.
 - Gone: `ptab_giver`, `exec_park_next`, `park.child`'s `last_child` record.
 Tests changed with it: `k100_front` (nomgr: a release frees the front, the parent claims it),
-`k94_coreout` and `k49_three` (claim after the child's end; k49: no pause), `vm32_side` (claims
-the front for its vblanks when it ran beside).
+`k94_coreout`, `k73_drawfront` (claim after the child's end: in front already), `k49_three` (no
+pause; after B's end A gives C the front), `vm32_side` (claims the front for its vblanks when it
+ran beside).
 
 Version 60 (2026-12-01, mx OS plan step 9, part 3b, third of three): the front's manager. Who is
 in front is decided in user space, as Linux's logind and compositor do; a switch never pauses:

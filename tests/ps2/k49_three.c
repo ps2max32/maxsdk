@@ -1,8 +1,9 @@
 /* mx OS plan step 4d: three processes take turns in front. This program (A)
    starts B in front, brings itself in front, starts C in front, then brings
    B in front. Since kernel version 61 (mx OS plan step 9, part 3c1) a switch
-   pauses none (the one that loses the front goes on beside) and an end
-   leaves the front free: after B's and C's ends A claims it. A asks for both
+   pauses none (the one that loses the front goes on beside), and an end
+   gives the front to the one that started it (without a manager): after B's
+   end A is in front and gives it to C; after C's A again. A asks for both
    exit statuses. Started by mxlink:
      k49_three.elf host:vm32_side.elf     (status 0 expected; B and C are both
        that program) */
@@ -58,7 +59,10 @@ int main(int argc, char **argv) {
     mx_sleep_us(50000);
   CHECK_EQ(st, 0);
   mx_printf("k49: B ended; C %d\n", state_of(c));
-  CHECK(state_of(c) == MX_PROC_BESIDE || state_of(c) == MX_PROC_FRONT); /* it runs */
+  /* B's end: its starter (this one) in front again, C beside it, running */
+  CHECK_EQ(state_of(a), MX_PROC_FRONT);
+  CHECK_EQ(state_of(c), MX_PROC_BESIDE);
+  CHECK_EQ(mx_proc_front(c), 0); /* C in front for its vblanks */
   while (mx_proc_wait(c, &st, 1) == 0)
     mx_sleep_us(50000);
   CHECK_EQ(st, 0);

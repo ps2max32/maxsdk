@@ -1228,8 +1228,10 @@ entirely.
         part: give a game the front, take it at the home button, stop or not); MXLINK the
         manager for a host's run; the kernel's front history and service exceptions go. In
         three parts:
-        c1 the front free (kernel version 61, done 2026-12-02): no front history; an end leaves
-           the front free (the text screen) and any process may claim it; the frame and sound
+        c1 the front free (kernel version 61, done 2026-12-02): no front history; an end gives
+           the front to the program's starter if it is still there (until c3's manager; today's
+           shell sets up its graphics before its next frame and waited black for interrupts),
+           else leaves it free (the text screen) and any process may claim it; the frame and sound
            code of one beside claims it there (`front_wait`), so today's shell gets it back after
            its game without a rebuild; starters go on beside (no pause), `mx_loader_launch*`
            claim the front back after their wait; a release without a manager frees it.

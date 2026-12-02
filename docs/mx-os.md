@@ -301,8 +301,9 @@ Retail PS2s have 32 MiB; never count on more.
     of each frame of a game that waits for its vsync, and nothing of one that never waits.
     `mx_front_give(id)` (version 58) gives the front to another process and goes on beside it
     (`mx_proc_front` pauses the caller); when that one ends, the giver is in front again.
-    Since version 61 there is no such history: when the program in front ends the front is free
-    (the kernel's text screen) and any process may claim it; a program beside that draws or
+    Since version 61 there is no such history: when the program in front ends its starter has
+    the front again if it is still there and no manager decides, else the front is free (the
+    kernel's text screen) and any process may claim it; a program beside that draws or
     plays sound claims it at its next frame (a shell after its game), and `mx_loader_launch*`
     claim it back after their wait. No switch pauses the one that loses the front (only the
     home button pauses the game): it goes on beside.
