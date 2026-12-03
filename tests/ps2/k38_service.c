@@ -6,7 +6,10 @@
    it (kill), and as the service prints the test's end marker itself. On
    PCSX2 (the runner's MXSERVICE and MXLOAD):
      services.txt: host:k38_service.elf host:vm34_child.elf
-     mxload.txt:   host:vm34_child.elf exit2      (status 0 expected) */
+     mxload.txt:   host:vm34_child.elf exit2      (status 0 expected)
+   With "shell" after the path (services.txt), the one in front is the shell
+   (shell.txt: host:vm34_child.elf, mxload.txt: host:vm34_child.elf forever),
+   ended by this service as mxlink's execee ends it. */
 #include "t.h"
 #include <mx/loader.h>
 #include <mx/msg.h>
@@ -57,7 +60,17 @@ int main(int argc, char **argv) {
     beside += p[i].id == mx_proc_self() && p[i].state == MX_PROC_BESIDE;
   CHECK_EQ(beside, 1);
   CHECK_EQ(mx_proc_service(), -1); /* once */
-  CHECK_EQ(end_of(front), 2);
+  if (argc > 2 && !strcmp(argv[2], "shell")) {
+    /* as mxlink's execee: the shell in front (MXSHELLCFG, vm34_child
+       forever) ended by the service, which waits for its end and starts
+       the host's program (kernel version 62: the free front claimed) */
+    int st = -1;
+    CHECK_EQ(mx_proc_kill(front, 0), 0);
+    CHECK_EQ(mx_proc_wait(front, &st, 0), 1);
+    CHECK_EQ(end_of(front), 0);
+  } else {
+    CHECK_EQ(end_of(front), 2);
+  }
 
   /* nothing in front now (no shell on PCSX2): this one starts the next */
   int id = spawn(argv[1], "forever");

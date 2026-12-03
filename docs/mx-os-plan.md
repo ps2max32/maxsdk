@@ -1235,10 +1235,13 @@ entirely.
            code of one beside claims it there (`front_wait`), so today's shell gets it back after
            its game without a rebuild; starters go on beside (no pause), `mx_loader_launch*`
            claim the front back after their wait; a release without a manager frees it.
-        c2 MXLINK an ordinary process: host runs started in the background and given the front
-           by MXLINK as the manager for them; the service's own spawn path and exceptions go.
+        c2 MXLINK an ordinary process (kernel version 62, done 2026-12-02): a service is a role
+           from the boot's configuration; the kernel starts it in the background and the boot
+           goes on by itself; its starts are ordinary ones (it claims the free front);
+           proc_service is information only. MXLINK as the manager for host runs moved to c3:
+           while a spawn gives its program the front, no manager is needed for them.
         c3 the manager in charge: libgl and the frame pipeline claim explicitly when they open
-           the screen; `mx_proc_spawn` starts beside; the home button an event to the manager
+           the screen; `mx_proc_spawn` starts beside; MXLINK the manager for host runs; the home button an event to the manager
            (the kernel's switch to the shell goes); MXSHELL the manager (with the MXSHELL
            session).
      d. Stop/continue apart from the front.

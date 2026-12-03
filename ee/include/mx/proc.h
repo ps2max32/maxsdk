@@ -177,16 +177,17 @@ int mx_proc_events(int port);
 #define MX_EVENT_BIT(t) (1u << (t))
 int mx_proc_event_mask(u32 hints);
 
-/* Kernel version 18: this program (its core at a run of its own, without
-   VM: MX_CORE_HEAP) becomes a service: it stays beside every program in
-   front from now on, and the one that comes next in front (the shell; on
-   PCSX2 host:mxload.txt's) starts now. The kernel starts a service at the
-   boot from mc0:/MXOS/SERVICES.CFG. A service's mx_proc_spawn starts the
-   program in front when none runs (-1 while one does: mx_proc_kill it
-   first), and at a program's end the next comes (the shell) unless it
-   starts one. The kernel prints no test end marker while a service is
-   beside: that is the service's. 0 or the started program's process; -1
-   when this program cannot. */
+/* A service: a program the kernel starts at the boot from mc0:/MXOS/SERVICES.CFG
+   (kernel version 18). Since version 62 that is a role, not a state: the
+   kernel starts it in the background (it runs beside from the first line of
+   its main, as mx_proc_spawn_bg's), and the boot goes on by itself (the
+   shell; on PCSX2 host:mxload.txt's). Its mx_proc_spawn is an ordinary one
+   (it claims the free front; -1 while another program is in front:
+   mx_proc_kill it first). The kernel prints no test end marker while a
+   service runs: that is the service's. This call, for a service and once:
+   the process the boot started after it (waits for that start), 0 none;
+   -1 for another program or again. A service that calls it still in front
+   (a libmxk before version 59) gives the front up first. */
 int mx_proc_service(void);
 /* Kernel version 21: the EE's physical memory (0 up to its size, 32 MiB), as
    the kernel sees it, read into or written from this program's core memory

@@ -399,6 +399,34 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 62 (2026-12-02, mx OS plan step 9, part 3c2): a service is a role. The kernel's own paths
+for the service go; what stays is the role from the boot's configuration (ptab's `service`,
+`MX_PROC_SERVICE`), for listing, the host link's rights (`mx_phys_write`), and the kernel's
+choices (no test end marker while one runs, its frames do not claim the front, it is not given the
+front as a starter, it does not count as one that runs beside when the kernel decides to start
+the shell).
+- **Started in the background.** At the boot (and after a restart) the kernel starts the service
+  as `proc_spawn_bg` does (`exec_bg`, `exec_service_next`: the role at `exec_elf`); its libmxk
+  gives the front up before its main (`kproc_main`: its parent is 0, so `kproc_front_release`), and
+  the command thread goes on with the boot (`free_now`: `default_args`, the shell or on PCSX2
+  host:mxload.txt's). The command thread's wait now includes `free_pending` (a release without a
+  manager did not wake it before).
+- **`proc_service`** is information only: for a service, once, the process the boot started after
+  it (it waits for `boot_started`, cmd.c), 0 none. A service still in front when it calls it (a
+  libmxk before version 59, without `proc_main`) gives the front up there.
+- **Its starts are ordinary.** `launch`'s service path (`service_start`) goes: a service beside
+  claims the free front and starts as any program (the host's runs; `no_shell` and host: swap
+  stay for a service's start). Services may come in front (`exec_park_top`, `exec_front_switch`,
+  `exec_proc_parked` no longer skip them).
+- `exec_park_service_set` goes; `exec_service_caller` asks the table.
+- **The shell ended by the service ends as any program.** Since version 20 the kernel restarted
+  itself after it (`shell_stopped`); that restart lost those beside (the park records are not
+  kept over it), the service among them, so its claim after the shell's end failed and the
+  host's runs did not start. Now only an IOP that does not come back clean restarts the kernel.
+`tests/ps2/k38_service.c` gets the mode `shell` (the shell in front ended by the service, as the
+host link's execee does, then its own starts); the host link's app unchanged (rebuilt: its libmxk
+gives the front up before its main).
+
 Version 61 (2026-12-02, mx OS plan step 9, part 3c1): the front free. The kernel keeps no front
 history: when the program in front ends, nobody comes in front by the kernel's choice.
 - **The end.** main.c's `program_ended`: the parent is told (`end_told`), its `mx_proc_wait`
