@@ -416,6 +416,11 @@ Version 63 (2026-12-03, mx OS plan step 9, part 3c3, first part): a start never 
   a program beside, so a host's run's end left the front free without `kswap_host_end`, and the
   next run read pages of the host's swap file the runner had removed (`vm_fatal`, found on the
   PS2).
+- **The starter's picture.** A start in the background keeps the starter's picture: the kernel's
+  console draws nothing over it (`con_hide` at `exec_elf` for a start in the background, until
+  `con_init`), and a front switch to a program without a picture of its own yet turns the
+  display off until it sets its own (`home_video_again`), as a start did since version 41 (the
+  shell gives a game the front right after its spawn).
 Tests: `tests/ps2/tspawn.h` (`t_spawn`: a spawn and a give, so the tests keep their program in
 front; `t_front_wait` for a child that checks it is in front), `k101_spawnfront.c` (nomgr: B
 beside until its screen opens, then in front from A; mgr: B's screen waits for the manager).

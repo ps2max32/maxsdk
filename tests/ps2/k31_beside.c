@@ -108,7 +108,11 @@ int main(int argc, char **argv) {
             st, r, v, after, bad_mem, bad_vu, bad_asid);
   CHECK_EQ(st, 0);
   CHECK(r > 0);
-  CHECK_EQ(v, 0);   /* no handler of its own while beside */
+  /* no handler of its own while beside; since kernel version 63 the start
+     is in the background and this one is in front again for a moment
+     before mx_loader_launch_beside gives the other the front: a vblank or
+     two of that moment */
+  CHECK(v <= 2);
   CHECK(after > 0); /* back in front: its handler again */
   CHECK_EQ(bad_mem, 0);
   CHECK_EQ(bad_vu, 0);
