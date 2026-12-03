@@ -8,6 +8,7 @@
      k49_three.elf host:vm32_side.elf     (status 0 expected; B and C are both
        that program) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -39,11 +40,11 @@ int main(int argc, char **argv) {
     n += l;
   }
   int a = mx_proc_self();
-  int b = mx_proc_spawn(argc - 1, args, n, 0);
+  int b = t_spawn(argc - 1, args, n, 0);
   CHECK(b > 0);
   mx_sleep_us(200000);
   CHECK_EQ(mx_proc_front(a), 0); /* B beside */
-  int c = mx_proc_spawn(argc - 1, args, n, 0);
+  int c = t_spawn(argc - 1, args, n, 0);
   CHECK(c > 0);
   mx_printf("k49: A %d, B %d, C %d\n", a, b, c);
   mx_sleep_us(200000);

@@ -9,6 +9,7 @@
    it starts A, and is told of A's end (3, or 255 for the crash) and then of
    the other's (0: A's orphan is T's child), by its event port. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/loader.h>
 #include <mx/msg.h>
@@ -60,7 +61,7 @@ int main(int argc, char **argv) {
     int port = mx_port_create("k47.events");
     CHECK(port >= 0);
     CHECK_EQ(mx_proc_events(port), 0);
-    int a = mx_proc_spawn(argc, args, n, 0);
+    int a = t_spawn(argc, args, n, 0);
     CHECK(a > 0);
     int p1, s1, p2, s2;
     end_of(port, &p1, &s1);
@@ -72,7 +73,7 @@ int main(int argc, char **argv) {
     CHECK_EQ(s2, 0);
     return t_done("k47");
   }
-  int id = mx_proc_spawn(argc - 2, args, n, 0);
+  int id = t_spawn(argc - 2, args, n, 0);
   mx_printf("k47: %s started as process %d; this one (%d) ends now: %s\n", argv[2], id,
             mx_proc_self(), argv[1]);
   if (id <= 0)

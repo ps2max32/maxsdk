@@ -6,6 +6,7 @@
    first, then ended by the kernel) and waits for it.
      k77_killpaused.elf     (status 0 expected; 1080i a moment) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/frame.h>
 #include <mx/gs.h>
 #include <mx/hires.h>
@@ -49,7 +50,7 @@ int main(int argc, char **argv) {
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
   u32 m = n + 6 + (u32)mx_snprintf(args + n + 6, 8, "%d", me) + 1;
-  int id = mx_proc_spawn(3, args, m, 0), st = -1;
+  int id = t_spawn(3, args, m, 0), st = -1;
   CHECK(id > 0);
   /* beside the child until it let this one in front (its 30 frames) */
   struct mx_proc_info pi[8];

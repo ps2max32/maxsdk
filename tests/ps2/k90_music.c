@@ -4,6 +4,7 @@
    ends with its song playing leaves nothing playing.
      k90_music.elf     (status 0 expected) */
 #include "midi_t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/proc.h>
 
@@ -11,7 +12,7 @@ static int spawn(const char *self, const char *a) {
   static char args[256];
   u32 n = (u32)strlen(self) + 1, m = (u32)strlen(a) + 1;
   memcpy(args, self, n), memcpy(args + n, a, m);
-  return mx_proc_spawn(2, args, n + m, 0);
+  return t_spawn(2, args, n + m, 0);
 }
 
 static int start(void) {

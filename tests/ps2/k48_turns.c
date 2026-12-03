@@ -6,6 +6,7 @@
    for the other's exit status. Started by mxlink:
      k48_turns.elf host:vm32_side.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -42,7 +43,7 @@ int main(int argc, char **argv) {
     n += l;
   }
   int me = mx_proc_self();
-  int other = mx_proc_spawn(argc - 1, args, n, 0);
+  int other = t_spawn(argc - 1, args, n, 0);
   mx_printf("k48: this one %d, %s %d\n", me, argv[1], other);
   CHECK(other > 0);
   mx_sleep_us(300000);

@@ -399,6 +399,27 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 63 (2026-12-03, mx OS plan step 9, part 3c3, first part): a start never gives the front.
+- **`proc_spawn` starts beside.** `launch`'s spawn is a start in the background (`exec_bg`, as
+  `proc_spawn_bg`); it returns once the caller is in front again (the program gives it back in
+  `kproc_main`), so that a give or a start right after it finds the caller there.
+  `mx_loader_launch*` (a start that waits for the end, as `system()`) gives the program the
+  front itself (`kproc_front_give`).
+- **The claim at the screen's opening.** maxsdk's `crt()` (gs.c: `mx_gs_init*`, `mx_video_set`,
+  libgl, hires) calls `front_wait` first. `kproc_front_wait` claims a free front, and without a
+  manager also the front of an ancestor (`front_ancestor`: a game from its shell, as a job takes
+  its shell's terminal); with a manager it waits until the manager gives it.
+- **The host link gives the front.** The host link's app gives its run the front after the
+  spawn (`mx_front_give`): it is the front's manager for the host's runs.
+- **A service's park record** made by a front switch (`exec_front_switch`) is a service's too
+  (`q->service`, as `exec_park`'s): without it the host link, after it gave the front, counted as
+  a program beside, so a host's run's end left the front free without `kswap_host_end`, and the
+  next run read pages of the host's swap file the runner had removed (`vm_fatal`, found on the
+  PS2).
+Tests: `tests/ps2/tspawn.h` (`t_spawn`: a spawn and a give, so the tests keep their program in
+front; `t_front_wait` for a child that checks it is in front), `k101_spawnfront.c` (nomgr: B
+beside until its screen opens, then in front from A; mgr: B's screen waits for the manager).
+
 Version 62 (2026-12-02, mx OS plan step 9, part 3c2): a service is a role. The kernel's own paths
 for the service go; what stays is the role from the boot's configuration (ptab's `service`,
 `MX_PROC_SERVICE`), for listing, the host link's rights (`mx_phys_write`), and the kernel's

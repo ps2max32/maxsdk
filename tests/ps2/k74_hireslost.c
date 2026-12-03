@@ -9,6 +9,7 @@
      k74_hireslost.elf     (status 0 expected; the TV shows 1080i, then the
                             child's frames, then 1080i again) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/draw.h>
 #include <mx/frame.h>
 #include <mx/gs.h>
@@ -65,7 +66,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0), st = -1;
+  int id = t_spawn(2, args, n + 6, 0), st = -1;
   CHECK(id > 0);
   u32 v0 = mx_irq_intc_count(MX_INTC_VBON);
   CHECK_EQ(mx_proc_wait(id, &st, 0), 1);

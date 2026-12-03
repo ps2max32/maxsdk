@@ -10,6 +10,7 @@
      k94_coreout.elf     (status 0 expected; PCSX2: MXSWAPCFG="host:t.swp 64",
                           the PS2: HOSTSWAP="host:t.swp 64") */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/loader.h>
 #include <mx/proc.h>
@@ -63,7 +64,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0);
+  int id = t_spawn(2, args, n + 6, 0);
   CHECK(id > 0);
   mx_sleep_us(200000);
   struct mx_proc_mem m = self_mem();

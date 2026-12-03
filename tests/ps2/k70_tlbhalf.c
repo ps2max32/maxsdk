@@ -27,6 +27,7 @@
                               (status 255 expected)
    (status 0 expected for the first three) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/cpu.h>
 #include <mx/debug.h>
 #include <mx/kernel.h>
@@ -77,7 +78,7 @@ static int child(const char *self, const char *role, int *st) {
   u32 n = (u32)strlen(self) + 1, r = (u32)strlen(role) + 1;
   memcpy(args, self, n);
   memcpy(args + n, role, r);
-  int id = mx_proc_spawn(2, args, n + r, 0);
+  int id = t_spawn(2, args, n + r, 0);
   if (id <= 0)
     return -1;
   return mx_proc_wait(id, st, 0);

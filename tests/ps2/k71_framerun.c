@@ -13,6 +13,7 @@
    children ended; the moves are in the kernel's line of the next program.
      k71_framerun.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/mem.h>
 #include <mx/proc.h>
@@ -36,7 +37,7 @@ static int child(const char *self, const char *what) {
   u32 n = (u32)strlen(self) + 1, w = (u32)strlen(what) + 1;
   memcpy(args, self, n);
   memcpy(args + n, what, w);
-  int id = mx_proc_spawn(2, args, n + w, 0), st = -1;
+  int id = t_spawn(2, args, n + w, 0), st = -1;
   if (id <= 0 || mx_proc_wait(id, &st, 0) != 1)
     return -1;
   return st;

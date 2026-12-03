@@ -51,7 +51,9 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   arguments) at the boot and after a restart; it stays beside every program in front
   (kernel version 18). Since version 62 that is a role: the kernel starts it in the background
   and goes on with the boot; its starts are ordinary ones (it claims the free front), and
-  `mx_proc_service` only tells it which program the boot started after it. The host link is one (kernel version 20):
+  `mx_proc_service` only tells it which program the boot started after it. Since version 63 a
+  spawn never gives the front: a program takes it when it opens the screen (from its starter when
+  no manager decides, else when the manager gives it); the host link gives its runs the front. The host link is one (kernel version 20):
   `mc0:/MXOS/MXLINK.ELF` takes ps2client's commands but the reset (version 21; 20: execee
   and the ping), ends the shell for them and starts the host's program; without it the kernel
   serves only the reset, execee and the ping.

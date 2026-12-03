@@ -6,6 +6,7 @@
    hung in mx_frame_sync). The child ends at once.
      k72_hiresyield.elf     (status 0 expected; 1080i on the TV a moment) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/frame.h>
 #include <mx/gs.h>
 #include <mx/hires.h>
@@ -41,7 +42,7 @@ int main(int argc, char **argv) {
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
   u32 t0 = mx_count();
-  int id = mx_proc_spawn(2, args, n + 6, 0), st = -1;
+  int id = t_spawn(2, args, n + 6, 0), st = -1;
   CHECK(id > 0);
   CHECK_EQ(mx_proc_wait(id, &st, 0), 1);
   CHECK_EQ(st, 5);

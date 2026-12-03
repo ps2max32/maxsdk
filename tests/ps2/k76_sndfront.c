@@ -6,6 +6,7 @@
    home to the shell and a 1080i game's home left the game's sound on.
      k76_sndfront.elf     (status 0 expected; a tone, a pause, the tone) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/proc.h>
 #include <mx/snd.h>
@@ -41,7 +42,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0), st = -1;
+  int id = t_spawn(2, args, n + 6, 0), st = -1;
   CHECK(id > 0);
   CHECK_EQ(mx_proc_wait(id, &st, 0), 1);
   CHECK_EQ(st, 5);

@@ -263,6 +263,11 @@ static int crtc_set(const struct mx_video_mode *m) {
 u64 mx__gs_imr;
 
 static int crt(const struct mx_video_mode *m) {
+  /* kernel version 63 (mx OS plan step 9, part 3c3): the GS is the front's,
+     and a program started beside claims it here, where it opens the screen
+     (front_wait: once it is in front) */
+  if (mx__kernel && mx__kernel->version >= 63)
+    mx__kernel->front_wait();
   mx_video = *m;
   mx_gs.hz = m->hz;
   MX_R32(MX_GIF_CTRL) = (u32)MX_BIT(GIF_CTRL_RST);

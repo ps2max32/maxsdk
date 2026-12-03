@@ -20,6 +20,7 @@
 #include <mx/string.h>
 #include <mx/video.h>
 #include "t.h"
+#include "tspawn.h"
 
 MX_CORE_HEAP(512 << 10);
 
@@ -110,7 +111,7 @@ int main(int argc, char **argv) {
   memcpy(args, argv[0], n);
   const char *role = argc > 1 && !strcmp(argv[1], "poll") ? "gamepoll" : "game";
   memcpy(args + n, role, strlen(role) + 1);
-  int id = mx_proc_spawn(2, args, n + (u32)strlen(role) + 1, 0);
+  int id = t_spawn(2, args, n + (u32)strlen(role) + 1, 0);
   mx_printf("k50: the game is process %d\n", id);
   CHECK(id > 0);
   /* kernel version 26: the roles in the list, the shell's only for it */

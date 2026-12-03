@@ -8,6 +8,7 @@
        ends. B's count never stops for long (A does not take its time); A's
        stops while B counts and goes on while B sleeps. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -18,7 +19,10 @@
 int main(int argc, char **argv) {
   CHECK(mx__kernel && mx__kernel->version >= 57);
   if (argc > 1 && !strcmp(argv[1], "front")) {
-    /* B: its longest pause while it counts (only interrupts may take it) */
+    /* B: its longest pause while it counts (only interrupts may take it),
+       once in front (A gives it the front after the spawn) */
+    t_front_wait();
+    mx_sleep_us(100000); /* A's give returns and its measurement starts */
     u32 t0 = mx_count(), last = t0, gap = 0;
     while (mx_count() - t0 < 500 * MS) {
       u32 now = mx_count();
@@ -34,7 +38,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "front", 6);
-  int b = mx_proc_spawn(2, args, n + 6, 0);
+  int b = t_spawn(2, args, n + 6, 0);
   CHECK(b > 0);
   mx_thread_set_prio(mx_thread_self(), 10);
   /* A beside, without sleeping: its longest pause, and how much it ran */

@@ -7,6 +7,7 @@
    Started by mxlink:
      k33_spawn.elf host:vm34_child.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -34,7 +35,7 @@ int main(int argc, char **argv) {
 
   /* 1: it exits by itself; this one goes on meanwhile */
   u32 n = words(args, argv[1], "exit7");
-  int id = mx_proc_spawn(2, args, n, 0);
+  int id = t_spawn(2, args, n, 0);
   mx_printf("k33: process %d started %s: process %d\n", self, argv[1], id);
   CHECK(id > 0 && id != self);
   u32 polls = 0;
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
 
   /* 2: it runs until ended */
   n = words(args, argv[1], "forever");
-  id = mx_proc_spawn(2, args, n, 0);
+  id = t_spawn(2, args, n, 0);
   CHECK(id > 0);
   CHECK_EQ(mx_proc_kill(self, 1), -1); /* not the one in front */
   mx_sleep_us(100000);
@@ -66,7 +67,7 @@ int main(int argc, char **argv) {
 
   /* 3: a path that does not load */
   n = words(args, "host:no-such.elf", 0);
-  r = mx_proc_spawn(1, args, n, 0);
+  r = t_spawn(1, args, n, 0);
   mx_printf("k33: a missing program: %d\n", r);
   CHECK_EQ(r, -1);
   CHECK_EQ(mx_proc_self(), self);

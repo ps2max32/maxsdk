@@ -11,6 +11,7 @@
    then opens it.
      k89_sndowner.elf [end]     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/proc.h>
 #include <mx/sif.h>
@@ -76,7 +77,7 @@ static int spawn(const char *self, const char *a, const char *b) {
     memcpy(args + n, w[i], l);
     n += l;
   }
-  return mx_proc_spawn(3, args, n, 0);
+  return t_spawn(3, args, n, 0);
 }
 
 int main(int argc, char **argv) {

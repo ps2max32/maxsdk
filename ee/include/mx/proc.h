@@ -69,7 +69,13 @@ int mx_proc_list(struct mx_proc_info *p, int max);
    ended: its start waits until it is in front again, as Linux's fork right
    after a child's exit), and -1 also when the process table is full (8
    entries: the living, and the zombies whose status is not asked for yet;
-   as Linux's fork, EAGAIN). */
+   as Linux's fork, EAGAIN). Since kernel version 63 (mx OS plan step 9,
+   part 3c3) it never gives the front: the program runs beside from its main
+   (as mx_proc_spawn_bg's), and this call returns once the caller is in front
+   again. The program takes the front when it opens the screen (the GS's
+   mode, maxsdk's gs.c: as a job takes its shell's terminal, from an
+   ancestor in front when there is no manager; with a manager when it gives
+   it); a starter that wants it in front at once gives it (mx_front_give). */
 int mx_proc_spawn(int argc, const char *args, u32 args_len, const char *swap);
 /* Kernel version 40: as mx_proc_spawn, the program's working directory dir
    (<mx/sif.h>: in the caller's, as mx_fio_chdir takes it); mx_proc_spawn

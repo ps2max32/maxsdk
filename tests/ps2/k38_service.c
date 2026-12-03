@@ -11,6 +11,7 @@
    (shell.txt: host:vm34_child.elf, mxload.txt: host:vm34_child.elf forever),
    ended by this service as mxlink's execee ends it. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
@@ -39,7 +40,7 @@ static int spawn(const char *path, const char *arg) {
   memcpy(args, path, n);
   memcpy(args + n, arg, strlen(arg) + 1);
   n += (u32)strlen(arg) + 1;
-  return mx_proc_spawn(2, args, n, 0);
+  return t_spawn(2, args, n, 0);
 }
 
 int main(int argc, char **argv) {

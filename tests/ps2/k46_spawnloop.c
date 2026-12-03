@@ -5,6 +5,7 @@
    this program still runs. Started by mxlink:
      k46_spawnloop.elf host:vm34_child.elf [times]     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -44,7 +45,7 @@ int main(int argc, char **argv) {
   n += 6;
   for (int i = 1; i <= times; i++) {
     round_now = i, stage = 1;
-    int id = mx_proc_spawn(2, args, n, 0);
+    int id = t_spawn(2, args, n, 0);
     stage = 2;
     CHECK(id > 0);
     int st = -1;

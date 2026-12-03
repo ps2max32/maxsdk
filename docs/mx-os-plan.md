@@ -1240,6 +1240,10 @@ entirely.
            goes on by itself; its starts are ordinary ones (it claims the free front);
            proc_service is information only. MXLINK as the manager for host runs moved to c3:
            while a spawn gives its program the front, no manager is needed for them.
+        c3a a start never gives the front (kernel version 63, done 2026-12-03): `mx_proc_spawn`
+           starts beside; a program claims the front when it opens the screen (maxsdk's
+           `crt()`), from an ancestor without a manager; `mx_loader_launch*` give it; the host
+           link gives its runs the front.
         c3 the manager in charge: libgl and the frame pipeline claim explicitly when they open
            the screen; `mx_proc_spawn` starts beside; MXLINK the manager for host runs; the home button an event to the manager
            (the kernel's switch to the shell goes); MXSHELL the manager (with the MXSHELL

@@ -11,6 +11,7 @@
    should keep little.
      k69_procmem.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/loader.h>
 #include <mx/mem.h>
@@ -56,7 +57,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0), self = mx_proc_self();
+  int id = t_spawn(2, args, n + 6, 0), self = mx_proc_self();
   CHECK(id > 0);
   mx_sleep_us(500000); /* the child has its memory */
 

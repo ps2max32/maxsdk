@@ -8,6 +8,7 @@
    is, about 50 or 60 times a second.
      k73_drawfront.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/irq.h>
 #include <mx/kernel.h>
 #include <mx/proc.h>
@@ -35,7 +36,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0), st = -1;
+  int id = t_spawn(2, args, n + 6, 0), st = -1;
   CHECK(id > 0);
   u32 b0 = vblanks; /* from here the child is in front (its start took a few) */
   CHECK_EQ(mx_proc_wait(id, &st, 0), 1);

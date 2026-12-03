@@ -7,6 +7,7 @@
    snd.c's own()). The voices' mix after each step (core 0's dry output).
      k91_sndreuse.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/cpu.h>
 #include <mx/proc.h>
 #include <mx/snd.h>
@@ -80,7 +81,7 @@ int main(int argc, char **argv) {
   mx_snd_commit();
 
   static const char args[] = "k91_sndreuse.elf\0child";
-  int es = -1, id = mx_proc_spawn(2, args, sizeof args, 0);
+  int es = -1, id = t_spawn(2, args, sizeof args, 0);
   CHECK(id > 0 && mx_proc_wait(id, &es, 0) == 1 && es == 5);
 
   /* back: the channel is gone, the sample lost */
@@ -115,7 +116,7 @@ int main(int argc, char **argv) {
   memset(&s, 0, sizeof s);
   static const char args2[] = "k91_sndreuse.elf\0small";
   job_state = 0, job_delay = 150000;
-  id = mx_proc_spawn(2, args2, sizeof args2, 0);
+  id = t_spawn(2, args2, sizeof args2, 0);
   mx_sema_signal(sema);
   CHECK(id > 0 && mx_proc_wait(id, &es, 0) == 1 && es == 5);
   int lost2 = mx_snd_lost(&s2);

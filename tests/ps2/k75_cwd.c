@@ -6,6 +6,7 @@
    the starter's directory. Makes host:k75dir/ and a file in it.
      k75_cwd.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/proc.h>
 #include <mx/sif.h>
@@ -42,7 +43,7 @@ static int spawn(const char *dir, const char *elf, const char *want, const char 
     memcpy(args + n, v[i], l);
     n += l;
   }
-  int id = dir ? mx_proc_spawn_in(dir, 4, args, n, 0) : mx_proc_spawn(4, args, n, 0), st = -1;
+  int id = dir ? t_spawn_in(dir, 4, args, n, 0) : t_spawn(4, args, n, 0), st = -1;
   if (id <= 0 || mx_proc_wait(id, &st, 0) != 1)
     return -1;
   return st;

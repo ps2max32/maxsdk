@@ -10,6 +10,7 @@
      vm38_vmbeside.elf     (status 0 expected) */
 
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
   CHECK_EQ(w, 0);
 
   /* 2: beside it */
-  int id = mx_proc_spawn(2, args, n, 0);
+  int id = t_spawn(2, args, n, 0);
   CHECK(id > 0);
   int r = id > 0 ? mx_proc_wait(id, &st, 0) : -1;
   w = wrong(1);

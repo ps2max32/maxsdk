@@ -7,6 +7,7 @@
        B's end. One beside cannot give the front, nor the one in front to
        itself. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
@@ -53,7 +54,7 @@ int main(int argc, char **argv) {
   memcpy(args + n, "b", 2);
   n += 2;
   n += (u32)mx_snprintf(args + n, sizeof args - n, "%d", me) + 1;
-  int b = mx_proc_spawn(3, args, n, 0);
+  int b = t_spawn(3, args, n, 0);
   CHECK(b > 0);
   /* B gives the front back: then this one is in front, B beside */
   u32 counts = 0, last = 0;

@@ -7,6 +7,7 @@
      k93_sockets.elf     (status 0 expected; on the PS2, with the network;
                           without one it says so and passes) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/net.h>
 #include <mx/proc.h>
@@ -28,7 +29,7 @@ int main(int argc, char **argv) {
   CHECK(mx_net_poll(s, MX_NET_WRITE) >= 0);
   for (int round = 0; round < 3; round++) {
     static const char args[] = "k93_sockets.elf\0child";
-    int es = -1, id = mx_proc_spawn(2, args, sizeof args, 0);
+    int es = -1, id = t_spawn(2, args, sizeof args, 0);
     CHECK(id > 0 && mx_proc_wait(id, &es, 0) == 1 && es == 5);
     int p = mx_net_poll(s, MX_NET_WRITE);
     mx_printf("k93: round %d: the socket answers %d\n", round, p);

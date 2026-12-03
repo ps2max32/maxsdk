@@ -25,6 +25,7 @@
    the kernel still cleans up after the last one: before version 56 that
    start went into the cleanup and the PS2 hung. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
@@ -64,7 +65,7 @@ static int spawn(const char *self, const char *mode, int arg) {
   m = (u32)strlen(num) + 1;
   memcpy(args + n, num, m);
   n += m;
-  return mx_proc_spawn(3, args, n, 0);
+  return t_spawn(3, args, n, 0);
 }
 
 /* the next END on port: its process and status */

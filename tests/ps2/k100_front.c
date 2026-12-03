@@ -12,6 +12,7 @@
        front is free (kernel version 61), and A claims it
    B serves A's commands on its port, its result and both states back. */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
@@ -82,7 +83,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "b", 2);
-  b = mx_proc_spawn(2, args, n + 2, 0);
+  b = t_spawn(2, args, n + 2, 0);
   CHECK(b > 0);
   /* B's hello: its port is there */
   {

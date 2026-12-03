@@ -7,6 +7,7 @@
    by mxlink:
      k42_timers.elf host:vm35_timers.elf     (status 0 expected) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/loader.h>
 #include <mx/proc.h>
 #include <mx/string.h>
@@ -37,7 +38,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[1]) + 1;
   memcpy(args, argv[1], n);
   u32 t0 = ticks;
-  int child = mx_proc_spawn(1, args, n, 0);
+  int child = t_spawn(1, args, n, 0);
   CHECK(child > 0);
   /* this thread running (not waiting: the test) beside the other while its
      own timer's interrupts come. Each is a switch inside a switch: the

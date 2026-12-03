@@ -20,6 +20,7 @@
 #include <mx/thread.h>
 #include <mx/video.h>
 #include "t.h"
+#include "tspawn.h"
 #include <mx/draw.h>
 
 MX_CORE_HEAP(512 << 10);
@@ -73,7 +74,7 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "child", 6);
-  int id = mx_proc_spawn(2, args, n + 6, 0);
+  int id = t_spawn(2, args, n + 6, 0);
   mx_printf("k66: the child is process %d\n", id);
   CHECK(id > 0);
   u32 t0 = mx_count();
