@@ -220,6 +220,7 @@ void mx_timer_remove(int id) {
 }
 
 /* mx_sleep_us (src/thread/sleep.c), not under libmxk */
+int ksched_set_sema_proc(int id, int proc) __attribute__((weak)); /* the kernel's (apps/mxos) */
 void mx__timer_sleep(u32 us) {
   handler();
   int was = mx_di();
@@ -227,6 +228,13 @@ void mx__timer_sleep(u32 us) {
   mx_irq_restore(was);
   if (i >= 0 && !slot[i].sema) {
     int s = mx_sema_create(0, 1);
+    /* the kernel's (process 0), not the sleeper's: the slot keeps it for
+       the next sleep, and a process's end deletes its own semaphores (a
+       later sleep in the slot returned at once, or slept on another's
+       semaphore: the shell's mx_sleep_us spun, and the host link beside it
+       never ran) */
+    if (s >= 0 && ksched_set_sema_proc)
+      ksched_set_sema_proc(s, 0);
     if (s >= 0)
       slot[i].sema = s + 1;
   }

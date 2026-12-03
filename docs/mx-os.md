@@ -139,6 +139,9 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   is in front and brings it in front at the home button, and `mx_proc_list` marks it
   (`MX_PROC_SHELL`; a service `MX_PROC_SERVICE`). Without a shell to go back to and without the
   home menu (a program not on maxsdk's frame pipeline) the home button does nothing (version 46).
+  Since version 64 a front manager (`mx_front_manager`, the shell once it is one) gets the home
+  button as `MX_EVENT_HOME` and decides: the kernel switches nothing, and the game waits at its
+  frame boundary until the manager has taken the front and given it back.
 - The boot script (kernel version 46): with `INIT.ELF` in the kernel's directory (`apps/mxos`
   `make init`; a kernel tried from `host:` takes the card's, as its modules: `host:` is there only
   while ps2client is connected) the kernel starts it once at

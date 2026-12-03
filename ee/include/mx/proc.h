@@ -150,7 +150,12 @@ enum {
                        parent ended before it: mx_proc_info.parent) */
   /* kernel version 25: the home button was pressed in process proc, which
      is now paused; this process (the shell) is in front. mx_proc_front(proc)
-     brings it back, mx_proc_kill(proc, status) ends it. */
+     brings it back, mx_proc_kill(proc, status) ends it. Since kernel version
+     64, with a front manager (mx_front_manager) it goes to the manager
+     only, and the kernel switches nothing: proc is still in front, waiting
+     at its frame boundary until the manager takes the front (mx_front_take,
+     within 2 s, else it goes on) and gives it back (mx_front_take(proc)) or
+     ends it. Without a manager as before. */
   MX_EVENT_HOME = 2,
   /* kernel version 26, hints (read the state again; while a process is not
      in front they are coalesced): a device came or went (<mx/dev.h>;

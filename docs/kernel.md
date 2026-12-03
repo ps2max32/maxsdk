@@ -399,6 +399,34 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 64 (2026-12-03, mx OS plan step 9, part 3c3, second part): the home button the manager's.
+- **The home button.** With a front manager, `home_run` (in the game's thread, at its frame
+  boundary) posts `MX_EVENT_HOME` (the game's process) to the manager and switches nothing; the
+  thread waits until the manager has taken the front (`mx_front_take`, at most 2 s: else the game
+  goes on), then until the game is in front again (its picture for the shell stays valid). Without
+  a manager the kernel's switch to the parked shell stays until the shell is the manager.
+- **The host link's priority.** The service's threads rank as the front's (`ksched_service`,
+  set by `ptab_service`): the host link sleeps but for the host's packets, and beside a program
+  that never waits (a shell menu drawing 1080i by strips) it never ran and ps2client got no answer.
+  Other processes beside stay below the front (version 57).
+- **A spawn's caller sleeps until its front is back** (`front_back_tid`, woken by `front_now` and
+  `front_from_free`): version 63 polled every millisecond, and a thread woken by its timer while
+  its process was switched out and in left the scheduler a thread without a context
+  (k46_spawnloop, now and then on the PS2, every time on PCSX2 at one layout).
+- **A front given up is free whoever had it last**: `launch` and `kproc_front_wait` claim when no
+  program runs (`exec_running`), not by `end_proc_front`, which keeps the one that released it: a
+  service without a shell to end could start nothing (version 62).
+- `proc_hold` holds no process while one of its threads has the file server's lock (the command
+  thread's next log line waited for ever); `ksched_proc_hold` never holds process 0 (the kernel's
+  threads, the idle thread among them).
+- The software timers' slot semaphores are the kernel's (`ksched_set_sema_proc(id, 0)`), not the
+  first sleeper's, which deleted them at its end.
+- `launch` logs why a start is refused (on the text screen while the front is free).
+- The emu kernel boots with a service and without host:mxload.txt (the front free, as a PS2
+  without a shell).
+Tests: `k102_homemgr.c` (the home event to the manager), `k103_sleepslot.c` (sleeps after another
+process's end); `k47_sideend.c` waits for its front before its start.
+
 Version 63 (2026-12-03, mx OS plan step 9, part 3c3, first part): a start never gives the front.
 - **`proc_spawn` starts beside.** `launch`'s spawn is a start in the background (`exec_bg`, as
   `proc_spawn_bg`); it returns once the caller is in front again (the program gives it back in

@@ -73,6 +73,9 @@ int main(int argc, char **argv) {
     CHECK_EQ(s2, 0);
     return t_done("k47");
   }
+  /* in front first: T gives it the front after its spawn (kernel version
+     63: a spawn runs beside), and only the one in front starts one */
+  t_front_wait();
   int id = t_spawn(argc - 2, args, n, 0);
   mx_printf("k47: %s started as process %d; this one (%d) ends now: %s\n", argv[2], id,
             mx_proc_self(), argv[1]);

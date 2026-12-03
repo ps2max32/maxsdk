@@ -1244,6 +1244,12 @@ entirely.
            starts beside; a program claims the front when it opens the screen (maxsdk's
            `crt()`), from an ancestor without a manager; `mx_loader_launch*` give it; the host
            link gives its runs the front.
+        c3b the home button the manager's (kernel version 64, done 2026-12-03): with a manager
+           the kernel sends it MX_EVENT_HOME and switches nothing; the game waits at its frame
+           boundary until the manager takes the front and gives it back. The host link's
+           threads rank with the front's (it sleeps but for the host's packets: a shell menu
+           that never waits starved it). Without a manager the kernel's switch to the shell
+           stays until MXSHELL is the manager.
         c3 the manager in charge: libgl and the frame pipeline claim explicitly when they open
            the screen; `mx_proc_spawn` starts beside; MXLINK the manager for host runs; the home button an event to the manager
            (the kernel's switch to the shell goes); MXSHELL the manager (with the MXSHELL
