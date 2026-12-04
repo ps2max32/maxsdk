@@ -257,7 +257,14 @@ static void send_deferred(void) {
   }
 }
 
+/* A packet, NULL when none came free within the kernel's limit for this
+   thread (mx__sif_wait_limit; a timeout counted): a packet comes free with
+   its answer only, and an IOP that does not answer keeps them all (the
+   kernel's reading of its modules after a program that left the IOP busy
+   looked for a free one for ever). */
 static void *rpc_alloc(void) {
+  u32 t0 = mx_count(), limit = 0;
+  int asked = 0;
   for (;;) {
     int was = mx_di();
     for (int i = 0; i < NPKT; i++) {
@@ -275,6 +282,12 @@ static void *rpc_alloc(void) {
       }
     }
     mx_irq_restore(was);
+    if (!asked)
+      limit = wait_limit(), asked = 1;
+    if (limit && mx_count() - t0 > limit) {
+      mx__sif_timeouts++;
+      return 0;
+    }
   }
 }
 
@@ -454,13 +467,22 @@ void mx_sif_exit(void) {
   sif_state = 0;
 }
 
+/* A failed init: undone, so that the next one tries again. Kept as failed,
+   every later mx_sif_init failed, and with it every IOP reset (the kernel's
+   after a program that left the IOP busy: a reset the IOP took late, and
+   none after it worked) */
+static int sif_init_failed(void) {
+  mx_sif_exit();
+  return -1;
+}
+
 int mx_sif_init(void) {
 #ifdef MX_KERNEL
   if (mx__kernel)
     return 0;
 #endif
   if (sif_state)
-    return sif_state > 0 ? 0 : -1;
+    return sif_state > 0 ? 0 : -1; /* -1: an init under way */
   sif_state = -1;
 
   /* Clear a pending SIF0 end, and start receiving if nobody did. */
@@ -483,7 +505,7 @@ int mx_sif_init(void) {
     u32 t0 = mx_count();
     while (!(mx__sif_get_reg(REG_SMFLAG) & SMFLAG_CMDINIT))
       if (mx_count() - t0 > 300000000u)
-        return -1;
+        return sif_init_failed();
     iop_buf = mx__sif_get_reg(REG_SUBADDR);
     mx__sif_set_reg(SYSREG_SUBADDR, iop_buf);
     uw(init_pkt)[3] = 0;
@@ -498,7 +520,7 @@ int mx_sif_init(void) {
     u32 t0 = mx_count();
     while (!sregs[0])
       if (mx_count() - t0 > 300000000u)
-        return -1;
+        return sif_init_failed();
     mx__sif_set_reg(SYSREG_RPCINIT, 1);
   }
   sif_state = 1;
@@ -681,6 +703,8 @@ int mx_sif_bind_tries(struct mx_sif_client *c, u32 sid, int n) {
   KERNEL(sif_bind_tries(c, sid, n));
   for (int tries = 0; tries < n; tries++) {
     u8 *p = rpc_alloc();
+    if (!p)
+      return -1;
     volatile u32 *w = uw(p);
     c->pkt = p;
     c->done = 0;
@@ -728,8 +752,8 @@ int mx_sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, v
   return sif_call(c, fno, send, ssize, recv, rsize, 0);
 }
 
-static void sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
-                          void *recv, u32 rsize);
+static int sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
+                         void *recv, u32 rsize);
 
 void mx_sif_call_async(struct mx_sif_client *c, int fno, const void *send, u32 ssize, void *recv,
                        u32 rsize) {
@@ -812,7 +836,8 @@ int mx__sif_by_line(u32 i, char *buf, u32 size) {
 
 int mx__sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, void *recv,
                  u32 rsize, u32 wait) {
-  sif_send_call(c, fno, send, ssize, recv, rsize);
+  if (sif_send_call(c, fno, send, ssize, recv, rsize) < 0)
+    return -2; /* no packet within the limit: counted */
 #ifndef MX_KERNEL
   u32 t0 = mx_count(), server = c->server;
 #endif
@@ -831,9 +856,15 @@ int mx__sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, 
   return r;
 }
 
-static void sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
-                          void *recv, u32 rsize) {
+/* -1: no packet (rpc_alloc), the call not sent: done, as one that gave up */
+static int sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
+                         void *recv, u32 rsize) {
   u8 *p = rpc_alloc();
+  if (!p) {
+    c->pkt = 0;
+    c->done = 1;
+    return -1;
+  }
   volatile u32 *w = uw(p);
   c->pkt = p;
   c->done = 0;
@@ -848,6 +879,7 @@ static void sif_send_call(struct mx_sif_client *c, int fno, const void *send, u3
     mx_dcache_writeback(send, ssize);
   send_cmd(0, CMD_RPC_CALL, p, RPC_PKT_SIZE, ssize ? mx_paddr_range(send, ssize) : (mx_paddr){0},
            c->buf, ssize);
+  return 0;
 }
 
 /* ---- IOP memory ----------------------------------------------------------- */
@@ -870,6 +902,8 @@ int mx_iop_read(u32 iop, void *dst, u32 size) {
     mx_dcache_writeback(rd_buf, sizeof rd_buf); /* no dirty lines for the DMA to meet */
     mx_dcache_invalidate(rd_buf, sizeof rd_buf);
     u8 *p = rpc_alloc();
+    if (!p)
+      return -1;
     volatile u32 *w = uw(p);
     rdc.pkt = p;
     rdc.done = 0;

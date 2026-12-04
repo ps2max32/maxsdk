@@ -1579,7 +1579,10 @@ answer means an IOP reset, with the modules loaded again, as after a program tha
 (`mx__sif_wait_tid`): a program that runs on beside the one that ended waits for a busy IOP as long
 as it takes. Before, its calls had the limit too while the kernel cleaned up: one that waited longer
 (k46_spawnloop, which swaps beside its children) could fail, and the IOP was reset under it. An IOP that does not
-answer at all cannot be reset from the EE: the PS2 must be switched off then.
+answer at all cannot be reset from the EE: the PS2 must be switched off then. Neither, for now, can one
+that a program left busy for a few seconds (tests/ps2/k105_iopbusy.c, open): SIF1 takes nothing after
+the kernel's restart. The kernel then says "starting - failed" on its screen; before, a call that found
+no free SIF packet waited for one for ever ("IOP modules: reading").
 
 ## PCSX2
 
