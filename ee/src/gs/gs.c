@@ -544,10 +544,14 @@ int mx_gs_wait_finish(u32 since, u32 n) {
   return 0;
 }
 
+/* The waits for a vblank sleep (other threads run meanwhile, e.g. a movie's
+   sound) and look again every 100 us */
+#define VBLANK_POLL_US 100
+
 void mx_gs_wait_vsync(void) {
   u32 v = mx_gs.vsync;
   while (mx_gs.vsync == v)
-    ;
+    mx_sleep_us(VBLANK_POLL_US);
 }
 
 int mx_gs_frame_begin(void) {
@@ -556,7 +560,7 @@ int mx_gs_frame_begin(void) {
      on screen by frame n - 1 */
   if (n >= 2)
     while (mx_gs.shown < n)
-      ;
+      mx_sleep_us(VBLANK_POLL_US);
   return (int)(n & 1);
 }
 
