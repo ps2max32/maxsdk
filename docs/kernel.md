@@ -412,7 +412,10 @@ Version 64 (2026-12-03, mx OS plan step 9, part 3c3, second part): the home butt
 - **A spawn's caller sleeps until its front is back** (`front_back_tid`, woken by `front_now` and
   `front_from_free`): version 63 polled every millisecond, and a thread woken by its timer while
   its process was switched out and in left the scheduler a thread without a context
-  (k46_spawnloop, now and then on the PS2, every time on PCSX2 at one layout).
+  (k46_spawnloop, now and then on the PS2, every time on PCSX2 at one layout). A child's end wakes
+  it too (it looks again, as the child is gone): with a manager the front stays free after an end,
+  so no switch woke it, and a manager shell that started a game's `setup=` converter slept on,
+  the kernel's text screen showing, until something else switched.
 - **A front given up is free whoever had it last**: `launch` and `kproc_front_wait` claim when no
   program runs (`exec_running`), not by `end_proc_front`, which keeps the one that released it: a
   service without a shell to end could start nothing (version 62).
@@ -1140,12 +1143,15 @@ events not yet received.
 
 Version 16: the kernel's log (`<mx/log.h>`, `log_read`; `apps/mxos/ee/klog.c`). Every
 process's tty output (libmxk's `mx_printf` comes through the kernel's `mx_tty_write`) and the
-kernel's own (maxsdk's `debug.c` calls the kernel's `mx__debug_tap`) go into a ring of 8 KiB as
+kernel's own (maxsdk's `debug.c` calls the kernel's `mx__debug_tap`) go into a ring of 32 KiB as
 pieces of up to 64 bytes, each with its process (0: the kernel), before they go on to the tty
 as before. A piece is copied in the writer's thread, with interrupts on (its text may be in
 VM), and out in the reader's (`mx_log_read`, from its own position; with `wait` it sleeps
 until the next write). A reader that fell more than the ring behind goes on from the oldest
-piece. Room for it: the kernel builds its maxsdk with a debug hold buffer of 256 bytes
+piece. The ring is kept over the kernel's own restart (`.kept`; made empty at a cold start
+only), and the kernel's lines while a program runs go into it alone (they do not go to the tty
+then): after a host's reset of a program that hung, a program from the host reads what came
+before it (8 KiB until 2026-12: the restart's own lines pushed that out). Room for it: the kernel builds its maxsdk with a debug hold buffer of 256 bytes
 (`MX_DEBUG_HOLD_BYTES`; it never holds), 16 KiB less.
 
 Version 17: IOP channels (`mx_iop_channel`, `<mx/iop.h>`; `kmsg.c`). A process gives a SIF

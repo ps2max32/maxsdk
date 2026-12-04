@@ -6,9 +6,10 @@
    itself (not in front: its core's interrupt part, the fast part as
    pages), the child (in front, with at least
    those frames), and whatever else runs (the host link's service, a shell).
-   Then the child takes all the pinned memory it can get and prints how
-   much. The numbers are the step's starting point: what is not in front
-   should keep little.
+   Then the child takes all the pinned memory it can get, prints how
+   much, and the table again at that point: what the processes beside still
+   hold when the one in front wants everything. The numbers are the step's
+   starting point: what is not in front should keep little.
      k69_procmem.elf     (status 0 expected) */
 #include "t.h"
 #include "tspawn.h"
@@ -23,6 +24,26 @@
 MX_CORE_HEAP(256 << 10);
 
 static volatile u8 big[1 << 20]; /* VM: the program's .bss */
+
+/* the table, one line a process; returns the frames of those not in front */
+static u32 table(const char *when) {
+  static struct mx_proc_mem m[9];
+  static struct mx_proc_info info[8];
+  int np = mx_proc_memory(m, 9), ni = mx_proc_list(info, 8);
+  u32 back = 0;
+  for (int i = 0; i < np && i < 9; i++) {
+    const char *name = "the kernel";
+    for (int k = 0; k < ni && k < 8; k++)
+      if (m[i].id && info[k].id == m[i].id)
+        name = info[k].name;
+    mx_printf("k69: %s %-28s %s core %3u (fast %3u) pinned %3u paged %3u\n", when, name,
+              !m[i].id ? "       " : m[i].state == MX_PROC_FRONT ? "front  " : "behind ", m[i].core, m[i].fast,
+              m[i].pinned, m[i].paged);
+    if (m[i].id && m[i].state != MX_PROC_FRONT)
+      back += m[i].core + m[i].pinned + m[i].paged;
+  }
+  return back;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "child")) {
@@ -47,9 +68,13 @@ int main(int argc, char **argv) {
       if (!(got[k] = mx_dma_alloc(256 << 10)))
         break;
     }
+    mx_vm_stats(&v);
+    u32 back = table("full:");
     for (u32 i = 0; i < k; i++)
       mx_dma_free(got[i]);
-    mx_printf("k69: in front it got %u KiB more pinned\n", k * 256);
+    mx_printf("k69: in front it got %u KiB more pinned (%u frames free then); the processes beside held %u frames "
+              "(%u KiB) in memory\n",
+              k * 256, v.free_frames, back, back * 32);
     return k >= 8 ? 5 : 7;
   }
   CHECK(mx__kernel && mx__kernel->version >= 38);

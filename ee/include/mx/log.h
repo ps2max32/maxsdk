@@ -4,7 +4,7 @@
 /* The kernel's log (kernel version 16; docs/kernel.md, docs/mx-os-apps-plan.md
    step 2e-3): what every process writes with mx_printf (its tty) and the
    kernel's own output, each piece with its process (0: the kernel), in a
-   ring of 8 KiB. Any process reads it, each from its own position. libmxk
+   ring of 32 KiB, kept over the kernel's restart. Any process reads it, each from its own position. libmxk
    only: libmx's call returns -1. */
 
 #include <mx/types.h>
