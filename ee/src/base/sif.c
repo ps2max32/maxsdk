@@ -257,6 +257,37 @@ static void send_deferred(void) {
   }
 }
 
+/* The client as the SIF handler writes it (an answer's done, a bind's
+   server), from whatever address space is live then: the front's. A client
+   in a program's memory, not the kernel's, is named by its physical address
+   (KSEG0, cached: with 4 KiB pages the D-cache's index lies within the page
+   offset, so the program's own view of it finds the same line). Before, a
+   process beside had its answer written into the front's memory at that
+   address, and it never came (mx_net_init of a shell's downloader beside
+   it); the vblank wake read the client there too. A client in VM is pinned
+   for the call (unpinned when its answer is there, wait_answer). The
+   kernel's own clients, and every client without a kernel, as they are. */
+extern const int mx__kernel_self __attribute__((weak));
+static int client_own(struct mx_sif_client *c) {
+  u32 a = (u32)(uintptr_t)c;
+  return !&mx__kernel_self || a >= 0x80000000u || (a >= MX_KERNEL_LO && a < MX_KERNEL_HI);
+}
+static u32 client_word(struct mx_sif_client *c) {
+  if (client_own(c) || (mx_is_vm(c) && mx_vm_pin(c, sizeof *c, 0) < 0))
+    return (u32)(uintptr_t)c;
+  return 0x80000000u | mx_paddr_range(c, sizeof *c).v;
+}
+/* the same for one already sent (pinned then): the vblank wake's */
+static struct mx_sif_client *client_seen(struct mx_sif_client *c) {
+  if (client_own(c) || (mx_is_vm(c) && !c->pkt))
+    return c;
+  return (struct mx_sif_client *)(uintptr_t)(0x80000000u | mx_paddr_range(c, sizeof *c).v);
+}
+static void client_done(struct mx_sif_client *c) {
+  if (!client_own(c) && mx_is_vm(c) && c->done)
+    mx_vm_unpin(c, sizeof *c);
+}
+
 /* A packet, NULL when none came free within the kernel's limit for this
    thread (mx__sif_wait_limit; a timeout counted): a packet comes free with
    its answer only, and an IOP that does not answer keeps them all (the
@@ -563,7 +594,7 @@ static int sleep_wait(struct mx_sif_client *c, u32 limit, u32 t0, int *r) {
   int slot = -1, was = mx_di();
   for (int i = 0; i < NSLEEP && slot < 0; i++)
     if (!sleepers[i])
-      sleepers[i] = c, slot = i, sleeper_tid[i] = (s16)mx_bios_get_thread_id();
+      sleepers[i] = client_seen(c), slot = i, sleeper_tid[i] = (s16)mx_bios_get_thread_id();
   if (slot >= 0) {
     c->sleeping = 1;
     sleeper_dbg[slot].fno = c->pkt ? uw(c->pkt)[8] : ~0u;
@@ -662,6 +693,7 @@ static int wait_answer1(struct mx_sif_client *c, int may_give_up);
 static int wait_answer(struct mx_sif_client *c, int may_give_up) {
   u32 t0 = mx_count();
   int r = wait_answer1(c, may_give_up);
+  client_done(c);
   wait_us += (mx_count() - t0) / (MX_EE_HZ / 1000000u);
   waits++;
   return r;
@@ -709,7 +741,7 @@ int mx_sif_bind_tries(struct mx_sif_client *c, u32 sid, int n) {
     c->pkt = p;
     c->done = 0;
     c->server = 0;
-    w[7] = (u32)(uintptr_t)c;
+    w[7] = client_word(c);
     w[8] = sid;
     send_cmd(0, CMD_RPC_BIND, p, RPC_PKT_SIZE, (mx_paddr){0}, 0, 0);
     if (wait_answer(c, 1) < 0)
@@ -868,7 +900,7 @@ static int sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32
   volatile u32 *w = uw(p);
   c->pkt = p;
   c->done = 0;
-  w[7] = (u32)(uintptr_t)c;
+  w[7] = client_word(c);
   w[8] = (u32)fno;
   w[9] = ssize;
   w[10] = rsize ? mx_paddr_range(recv, rsize).v : 0;

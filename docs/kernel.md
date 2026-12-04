@@ -409,6 +409,13 @@ Version 64 (2026-12-03, mx OS plan step 9, part 3c3, second part): the home butt
   set by `ptab_service`): the host link sleeps but for the host's packets, and beside a program
   that never waits (a shell menu drawing 1080i by strips) it never ran and ps2client got no answer.
   Other processes beside stay below the front (version 57).
+- **An IOP call of a process beside** (its own client, as libmxk's sockets, sound, pads and IOP
+  heap have): the SIF handler writes the answer (`done`, a bind's `server`) from the front's
+  address space, so a client outside the kernel's memory is named in the packet, and in the
+  sleepers the vblank wakes, by its physical address (KSEG0; the D-cache's index lies within the
+  page offset, so the program's view finds the same line); one in VM is pinned for the call.
+  Before, the answer of a process beside went to the front's memory at that address and never
+  came (a shell's downloader hung in `mx_net_init`; k106_besidenet).
 - **A spawn's caller sleeps until its front is back** (`front_back_tid`, woken by `front_now` and
   `front_from_free`): version 63 polled every millisecond, and a thread woken by its timer while
   its process was switched out and in left the scheduler a thread without a context

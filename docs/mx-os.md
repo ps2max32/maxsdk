@@ -55,7 +55,8 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   spawn never gives the front: a program takes it when it opens the screen (from its starter when
   no manager decides, else when the manager gives it); the host link gives its runs the front. The host link is one (kernel version 20):
   `mc0:/MXOS/MXLINK.ELF` takes ps2client's commands but the reset (version 21; 20: execee
-  and the ping), ends the shell for them and starts the host's program; without it the kernel
+  and the ping), ends the shell for them (with the processes it started, as a process group: its
+  downloader beside it) and starts the host's program; without it the kernel
   serves only the reset, execee and the ping.
 - Devices (kernel version 26, `<mx/dev.h>`): the kernel loads the storage drivers at its boot
   (bdm, its FAT/exFAT file system, USB drives, the HDD) and keeps them; a program never loads a
