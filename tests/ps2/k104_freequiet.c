@@ -36,6 +36,8 @@ int main(int argc, char **argv) {
   memcpy(args + n, "b", 2);
   int b = mx_proc_spawn(2, args, n + 2, 0);
   CHECK(b > 0);
+  if (b <= 0) /* no B: no end of it to wait for */
+    return t_done("k104");
   CHECK_EQ(mx_front_take(b), 0);
   int st = -1;
   for (;;) {
