@@ -35,11 +35,16 @@
    A player that times the pictures itself (to the vblank, as
    examples/moviehd) uses mx_movie_decode, mx_movie_shown and mx_movie_poll.
 
-   The file is read by a thread of the movie's own. Memory: the stream's
-   buffer (1.5 MiB) and the picture (512 or 1024 bytes a macroblock) are
-   pinned (<mx/mem.h>), 0.9 MiB more is pageable.
+   The file is read by a thread of the movie's own, and its sound decoded
+   and played by another, below the caller's priority: it runs while the
+   caller sleeps (the IPU decoding a picture, a vblank waited for), so the
+   caller must wait asleep, not spin. Memory: the stream's buffer (1.5 MiB),
+   the picture (512 or 1024 bytes a macroblock) and the threads' stacks are
+   pinned (<mx/mem.h>), 1.1 MiB more is pageable.
    One movie decodes at a time (the IPU is one); the calls are for one
-   thread, the one that uses <mx/snd.h> if the movie has sound. */
+   thread. A movie with sound plays mxsnd's stream from its sound thread:
+   the program plays no other sound (<mx/snd.h>: one thread plays) while it
+   is open. */
 
 #include <mx/mpeg.h>
 #include <mx/types.h>

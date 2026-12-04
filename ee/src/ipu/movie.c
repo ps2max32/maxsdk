@@ -1,6 +1,9 @@
 /* A movie from a file (<mx/movie.h>): a thread reads it, the caller's
-   thread takes the program stream apart, decodes on the IPU and feeds the
-   sound. */
+   thread takes the program stream apart and decodes on the IPU, and a sound
+   thread below the caller decodes the sound and feeds it to mxsnd: it runs
+   while the caller sleeps, which it does while the IPU decodes a picture
+   (MPEG audio of 1920 x 540 fields at 60 a second took 4 ms of a field's
+   16.7 in the caller's thread). */
 
 #include <mx/cpu.h>
 #include <mx/mem.h>
@@ -18,6 +21,8 @@
 #define RAW_MAX (READ + 8192)  /* a read and the packet cut off by the one before */
 #define PCM_FRAMES 144000u     /* 3 s of sound waiting */
 #define MPA_MAX 8192u          /* MPEG audio not decoded yet: a frame is 1728 bytes at most */
+#define ABUF (128u << 10)      /* the sound's bytes from the file, for the sound thread */
+#define SND_SLEEP_US 4000u     /* the sound thread's turn */
 #define HZ 294912000ull        /* the EE's clock, mx_count */
 
 struct mx_movie {
@@ -46,8 +51,21 @@ struct mx_movie {
   u8 *raw; /* a program stream's bytes not yet taken apart */
   u32 raw_have;
 
-  /* the sound: samples waiting (48 kHz, 16 bits, stereo), fed to mxsnd's
-     stream through a linear interpolation whose step follows the picture */
+  /* the sound's bytes as the file has them (LPCM or MPEG audio), from the
+     caller's thread to the sound thread: a ring, written at a_wr by the
+     caller alone and read at a_rd by the sound thread alone */
+  u8 *abuf;
+  volatile u32 a_wr, a_rd;
+  u8 lpcm_seen;
+  int snd_thread;
+  void *snd_stack;
+  volatile u8 snd_stop, start_req;
+  u32 synced; /* shown at the last sync */
+  u8 was_dry; /* mxsnd's stream was empty at the last turn */
+
+  /* the sound thread's: samples waiting (48 kHz, 16 bits, stereo), fed to
+     mxsnd's stream through a linear interpolation whose step follows the
+     picture */
   s16 *pcm;
   u32 pcm_rd, pcm_wr; /* frames */
   u32 rate;           /* its samples a second (0: no sound met yet) */
@@ -68,7 +86,7 @@ struct mx_movie {
   u8 seeking;        /* reading on to the first sequence header */
   u8 seek_pts_ok;
   u32 seek_pts;
-  u32 shown;         /* pictures shown */
+  volatile u32 shown; /* pictures shown */
 
   /* mx_movie_update's clock */
   u8 running;
@@ -91,29 +109,58 @@ static s16 *pcm_room(struct mx_movie *m, u32 n) {
   return m->pcm_wr + n > PCM_FRAMES ? 0 : m->pcm + m->pcm_wr * 2;
 }
 
-/* LPCM: 16 bits, the high byte first */
-static void put_lpcm(struct mx_movie *m, const u8 *be, u32 bytes) {
-  u32 n = bytes / 4;
-  s16 *d = m->want_sound ? pcm_room(m, n) : 0;
-  if (!d)
-    return;
-  for (u32 i = 0; i < n * 2; i++)
-    d[i] = (s16)(be[i * 2] << 8 | be[i * 2 + 1]);
-  m->pcm_wr += n;
-  m->rate = 48000;
-}
-
-/* MPEG audio layer II: the packets' bytes gathered, whole frames decoded */
-static void put_mpa(struct mx_movie *m, const u8 *data, u32 bytes) {
+/* The caller's thread: the sound's bytes into the ring (lost if it is full:
+   the pictures stand still and the sound piles up) */
+static void put_sound(struct mx_movie *m, const u8 *data, u32 bytes) {
   if (!m->want_sound)
     return;
-  while (bytes) {
-    u32 n = bytes < MPA_MAX - m->mpa_have ? bytes : MPA_MAX - m->mpa_have, at = 0;
-    memcpy(m->mpa + m->mpa_have, data, n);
-    m->mpa_have += n, data += n, bytes -= n;
+  u32 room = ABUF - (m->a_wr - m->a_rd), n = bytes < room ? bytes : room;
+  u32 at = m->a_wr & (ABUF - 1), k = ABUF - at < n ? ABUF - at : n;
+  memcpy(m->abuf + at, data, k);
+  memcpy(m->abuf, data + k, n - k);
+  mx_barrier(); /* the bytes before the index that shows them */
+  m->a_wr += n;
+}
+
+/* The sound thread: up to max bytes out of the ring */
+static u32 take_sound(struct mx_movie *m, u8 *out, u32 max) {
+  u32 have = m->a_wr - m->a_rd, n = have < max ? have : max;
+  mx_barrier();
+  u32 at = m->a_rd & (ABUF - 1), k = ABUF - at < n ? ABUF - at : n;
+  memcpy(out, m->abuf + at, k);
+  memcpy(out + k, m->abuf, n - k);
+  mx_barrier();
+  m->a_rd += n;
+  return n;
+}
+
+/* LPCM: 16 bits, the high byte first; whole frames of 4 bytes */
+static void get_lpcm(struct mx_movie *m) {
+  for (;;) {
+    u32 have = (m->a_wr - m->a_rd) & ~3u, n = (have < MPA_MAX ? have : MPA_MAX) / 4;
+    s16 *d = n ? pcm_room(m, n) : 0;
+    if (!d)
+      return;
+    const u8 *be = m->mpa;
+    take_sound(m, m->mpa, n * 4);
+    for (u32 i = 0; i < n * 2; i++)
+      d[i] = (s16)(be[i * 2] << 8 | be[i * 2 + 1]);
+    m->pcm_wr += n;
+    m->rate = 48000;
+  }
+}
+
+static void pump(struct mx_movie *m);
+
+/* MPEG audio layer II: whole frames decoded while there is room for them */
+static void get_mpa(struct mx_movie *m) {
+  for (;;) {
+    m->mpa_have += take_sound(m, m->mpa + m->mpa_have, MPA_MAX - m->mpa_have);
+    u32 at = 0;
     for (;;) {
       s16 *d = pcm_room(m, MX_MP2_SAMPLES);
-      u32 got = 0, rate = 0, used = d ? mx_mp2_decode(&m->mp2, m->mpa + at, m->mpa_have - at, d, &got, &rate) : 0;
+      u32 got = 0, rate = 0,
+          used = d ? mx_mp2_decode(&m->mp2, m->mpa + at, m->mpa_have - at, d, &got, &rate) : 0;
       if (!used)
         break;
       at += used;
@@ -121,11 +168,14 @@ static void put_mpa(struct mx_movie *m, const u8 *data, u32 bytes) {
         m->pcm_wr += got;
         m->rate = rate;
       }
+      pump(m); /* a frame is 3.4 ms: mxsnd holds a tenth of a second */
     }
     if (!at && m->mpa_have == MPA_MAX)
-      at = MPA_MAX; /* no room for samples: this sound is lost */
+      at = MPA_MAX; /* no frame in all of it: lost */
     memmove(m->mpa, m->mpa + at, m->mpa_have - at);
     m->mpa_have -= at;
+    if (!at || m->a_wr == m->a_rd)
+      return;
   }
 }
 
@@ -152,8 +202,10 @@ static void pump(struct mx_movie *m) {
     return;
   m->info.sound_left_ms = (m->pcm_wr - m->pcm_rd + mx_snd_stream_queued() / 4) * 1000 / m->rate;
   u32 room = mx_snd_stream_room() / 4;
-  if (room && m->src && mx_snd_stream_queued() == 0)
+  u8 dry = room && m->src && mx_snd_stream_queued() == 0;
+  if (dry && !m->was_dry) /* once a time it runs empty */
     m->info.sound_dry++;
+  m->was_dry = dry;
   while (room) {
     u32 n = 0, max = room < 256 ? room : 256;
     for (; n < max && m->silence; n++, m->silence--)
@@ -274,12 +326,13 @@ static int fill(struct mx_movie *m, int wait) {
                  p.rate == 48000 && !m->mpa_seen) {
         if (p.has_pts && !m->a_pts_set)
           m->a_pts = p.pts, m->a_pts_set = 1;
-        put_lpcm(m, p.data, p.bytes);
-      } else if (r == MX_PS_MPA && p.stream == 0 && (m->mpa_seen || !m->rate)) {
+        m->lpcm_seen = 1;
+        put_sound(m, p.data, p.bytes & ~3u);
+      } else if (r == MX_PS_MPA && p.stream == 0 && !m->lpcm_seen) {
         if (p.has_pts && !m->a_pts_set)
           m->a_pts = p.pts, m->a_pts_set = 1;
         m->mpa_seen = 1;
-        put_mpa(m, p.data, p.bytes);
+        put_sound(m, p.data, p.bytes);
       }
     }
     memmove(m->raw, m->raw + at, m->raw_have - at);
@@ -297,18 +350,83 @@ static int fill(struct mx_movie *m, int wait) {
   m->next = (m->next + 1) % CHUNKS;
   if (n > 0)
     mx_sema_signal(m->sem_free);
-  pump(m);
   return 1;
 }
 
 /* Read on while the decoder has little before it, or the sound that goes
    with the pictures to come is not here yet (mxsnd's stream holds a tenth
-   of a second: the samples must be on the EE well before they are heard). */
+   of a second: the samples must be on the EE well before they are heard).
+   For the sound only while 8 reads' room stays free: with the buffer full,
+   every read moves all that is not decoded yet down (1.4 MB a read of a
+   1080i film took 2 ms of every 16.7 ms field). */
 static void ahead(struct mx_movie *m) {
   while ((m->have - m->pos < m->ahead ||
-          (m->started && m->pcm_wr - m->pcm_rd < m->rate / 4)) &&
+          (m->started && m->pcm_wr - m->pcm_rd < m->rate / 4 && m->a_wr - m->a_rd < ABUF / 2 &&
+           m->have - m->pos + 8 * READ < m->es_max)) &&
          fill(m, 0))
     ;
+}
+
+/* ---- the sound thread ---------------------------------------------------------- */
+
+/* The sound starts with the first picture shown: by their time stamps, the
+   one that starts later waits (silence), or the sound's start is dropped
+   (once that much of it is decoded). Returns 0 while that is not so. */
+static int start_sound(struct mx_movie *m) {
+  s32 off = m->a_pts_set && m->v_pts_set ? (s32)(m->a_pts - m->v_pts) * ((s32)m->rate / 100) / 900 : 0;
+  if (off > 0 && off < (s32)m->rate)
+    m->silence = m->offset = (u32)off;
+  else if (off < 0 && (u32)-off < m->pcm_wr - m->pcm_rd)
+    m->pcm_rd += (u32)-off;
+  else if (off < 0 && (u32)-off < m->rate && m->a_wr != m->a_rd)
+    return 0;
+  m->synced = 0;
+  m->started = 1;
+  return 1;
+}
+
+/* The sound thread's turn (and the open's, before there is one): the
+   file's sound decoded, its start, the stream fed and kept in step */
+static void sound_work(struct mx_movie *m) {
+  if (m->mpa_seen)
+    get_mpa(m);
+  else if (m->lpcm_seen)
+    get_lpcm(m);
+  if (!m->started && (!m->start_req || !m->rate || !start_sound(m)))
+    return;
+  pump(m);
+  u32 shown = m->shown;
+  if (shown - m->synced >= 12) {
+    m->synced = shown;
+    sync(m);
+  }
+}
+
+static void sound_thread(void *arg) {
+  struct mx_movie *m = arg;
+  while (!m->snd_stop) {
+    sound_work(m);
+    mx_sleep_us(SND_SLEEP_US);
+  }
+}
+
+/* Below the caller: it runs while the caller sleeps (the IPU at work, a
+   vblank waited for), and the caller is not held up by it */
+static int sound_start(struct mx_movie *m) {
+  if (!m->info.sound || m->snd_thread >= 0)
+    return 0;
+  int prio = mx_thread_prio(mx_thread_self()) + 1;
+  m->snd_stop = 0;
+  m->snd_thread = mx_thread_start(sound_thread, m, m->snd_stack, 16384, prio > 127 ? 127 : prio);
+  return m->snd_thread < 0 ? -1 : 0;
+}
+
+static void sound_stop(struct mx_movie *m) {
+  if (m->snd_thread < 0)
+    return;
+  m->snd_stop = 1;
+  mx_thread_join(m->snd_thread);
+  m->snd_thread = -1;
 }
 
 static void reader_stop(struct mx_movie *m);
@@ -319,6 +437,7 @@ static int reader_start(struct mx_movie *m);
 void mx_movie_close(struct mx_movie *m) {
   if (!m)
     return;
+  sound_stop(m);
   reader_stop(m);
   if (m->started)
     mx_snd_stream_stop();
@@ -330,12 +449,12 @@ void mx_movie_close(struct mx_movie *m) {
     mx_sema_delete(m->sem_free);
   if (ipu_user == m)
     ipu_user = 0;
-  void *pinned[] = {m->es, m->pix, m->stack, m->frames};
-  void *paged[] = {m->raw, m->pcm, m->chunk[0], m};
-  for (u32 i = 0; i < 4; i++)
+  void *pinned[] = {m->es, m->pix, m->stack, m->frames, m->snd_stack};
+  void *paged[] = {m->raw, m->pcm, m->chunk[0], m->abuf, m};
+  for (u32 i = 0; i < 5; i++)
     if (pinned[i])
       mx_dma_free(pinned[i]);
-  for (u32 i = 0; i < 4; i++)
+  for (u32 i = 0; i < 5; i++)
     if (paged[i])
       mx_heap_free(mx_heap_paged, paged[i]);
 }
@@ -384,7 +503,7 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   if (!m)
     return 0;
   memset(m, 0, sizeof *m);
-  m->sem_ready = m->sem_free = m->thread = -1;
+  m->sem_ready = m->sem_free = m->thread = m->snd_thread = -1;
   m->step = 65536;
   m->info.rgb16 = (flags & MX_MOVIE_RGB16) != 0;
   m->loop = (flags & MX_MOVIE_LOOP) != 0;
@@ -407,7 +526,12 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   m->raw = mx_heap_alloc(mx_heap_paged, RAW_MAX, 64);
   m->pcm = mx_heap_alloc(mx_heap_paged, PCM_FRAMES * 4, 64);
   m->chunk[0] = mx_heap_alloc(mx_heap_paged, CHUNKS * READ, 64);
-  if (!m->es || !m->stack || !m->raw || !m->pcm || !m->chunk[0])
+  if (m->want_sound) {
+    m->snd_stack = mx_dma_alloc(16384);
+    m->abuf = mx_heap_alloc(mx_heap_paged, ABUF, 64);
+  }
+  if (!m->es || !m->stack || !m->raw || !m->pcm || !m->chunk[0] ||
+      (m->want_sound && (!m->snd_stack || !m->abuf)))
     goto fail;
   for (u32 i = 1; i < CHUNKS; i++)
     m->chunk[i] = m->chunk[0] + i * READ;
@@ -457,11 +581,16 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
     mx_mpeg_refs(&m->mpeg, m->frames, 0);
     m->info.predicted = 1;
   }
-  /* sound, if the file's start had samples */
+  /* sound, if the file's start had samples (decoded here, before there is
+     a sound thread) */
+  if (m->want_sound)
+    sound_work(m);
   if (m->want_sound && m->rate && snd == 0 && mx_snd_stream_format(m->rate, 16, 2) == 0)
     m->info.sound = 1;
   else
     m->want_sound = 0;
+  if (sound_start(m) < 0)
+    goto fail;
   return m;
 fail:
   mx_movie_close(m);
@@ -500,6 +629,7 @@ static int reader_start(struct mx_movie *m) {
 
 /* From byte offset at of the file; seek: to the first sequence header after it. */
 static int restart(struct mx_movie *m, u32 at, int seek) {
+  sound_stop(m);
   reader_stop(m);
   mx_fio_lseek(m->fd, (int)at, MX_FIO_SEEK_SET);
   m->seeking = (u8)seek;
@@ -510,8 +640,9 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
     mx_mpeg_refs(&m->mpeg, m->frames, 0);
   /* the sound starts again with the first picture shown; what mxsnd still
      holds plays out */
-  m->started = 0;
+  m->started = m->start_req = 0;
   m->pcm_rd = m->pcm_wr = m->phase = m->src = m->silence = m->offset = 0;
+  m->a_rd = m->a_wr = 0;
   m->mpa_have = 0;
   mx_mp2_init(&m->mp2);
   m->step = 65536;
@@ -520,6 +651,8 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   m->running = 0;
   m->cycles = 0;
   m->t0_ms = 0;
+  if (sound_start(m) < 0)
+    return -1;
   return reader_start(m);
 }
 
@@ -594,10 +727,7 @@ void mx_movie_raster(const struct mx_movie *m, void *out, u32 stride) {
   mx_mpeg_raster(&m->mpeg, m->pix, out, stride);
 }
 
-void mx_movie_poll(struct mx_movie *m) {
-  pump(m);
-  ahead(m);
-}
+void mx_movie_poll(struct mx_movie *m) { ahead(m); }
 
 int mx_movie_decode(struct mx_movie *m) {
   if (ipu_user != m) { /* another movie's tables are in the IPU */
@@ -652,28 +782,18 @@ int mx_movie_decode(struct mx_movie *m) {
       continue; /* passed over, or decoded with nothing to show yet */
     m->info.pictures++;
     m->played++;
-    pump(m);
     return 1;
   }
 }
 
 void mx_movie_shown(struct mx_movie *m) {
-  if (!m->started && m->info.sound) {
-    /* the sound starts with the first picture: by their time stamps, the
-       one that starts later waits (silence), or the sound's start is dropped */
-    s32 off = m->a_pts_set && m->v_pts_set ? (s32)(m->a_pts - m->v_pts) * ((s32)m->rate / 100) / 900 : 0;
-    if (off > 0 && off < (s32)m->rate)
-      m->silence = m->offset = (u32)off;
-    else if (off < 0 && (u32)-off < m->pcm_wr - m->pcm_rd)
-      m->pcm_rd += (u32)-off;
-    m->started = 1;
+  if (!m->start_req && m->info.sound) {
     m->shown = 0;
+    mx_barrier();
+    m->start_req = 1; /* the sound thread starts the sound */
   } else {
     m->shown++;
   }
-  pump(m);
-  if (m->shown % 12 == 0)
-    sync(m);
 }
 
 int mx_movie_update(struct mx_movie *m) {
@@ -681,8 +801,8 @@ int mx_movie_update(struct mx_movie *m) {
   if (m->paused)
     return 0;
   if (m->over) {
-    /* the last picture is out: over once its sound is too */
-    pump(m);
+    /* the last picture is out: over once its sound is too (the sound
+       thread counts what is left) */
     if (m->started && m->info.sound_left_ms > 0 && m->cycles < 2 * HZ) {
       m->cycles += now - m->last;
       m->last = now;
