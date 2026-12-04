@@ -46,6 +46,11 @@ static volatile u32 w, sent, acked;
 static volatile u32 session; /* the host's, 0: none */
 static volatile u32 hello_at, ack_at; /* system clock, low word */
 static int con_wake = -1, con_space = -1, space_waiters;
+/* what the host did not get, said in the console (an "mxfast:" line): bytes
+   that gave way for room while it took the console (a writer that may not
+   wait), bytes it had not taken when it was taken for gone */
+static volatile u32 lost_room, lost_gone;
+static u32 said_room, said_gone;
 static u32 start_at, instance;
 static volatile int holding = 1;
 
@@ -59,6 +64,10 @@ static u32 us_ticks(u32 us) {
   USec2SysClock(us, &c);
   return c.lo;
 }
+/* more than us before t. Signed: the driver thread (above this one) may set
+   a time after t was read; unsigned, that time looked 2^32 ticks old, and a
+   host that had just said HELLO (or answered) was taken for gone */
+static int older(u32 at, u32 t, u32 us) { return (int)(t - at) > (int)us_ticks(us); }
 
 static void wake(void) {
   if (QueryIntrContext())
@@ -91,7 +100,10 @@ static void put(const u8 *b, u32 n, int may_wait) {
       CpuSuspendIntr(&st);
       continue;
     }
-    acked = w - (RING - n);
+    u32 to = w - (RING - n);
+    if (session && (int)(to - acked) > 0)
+      lost_room += to - acked;
+    acked = to;
     if ((int)(sent - acked) < 0)
       sent = acked;
   }
@@ -134,6 +146,10 @@ void console_hello(u32 s) {
 void console_ack(u32 have) {
   int st;
   CpuSuspendIntr(&st);
+  /* an answer: the host is there (as its HELLO says), also when its HELLOs
+     do not come through while the network is busy */
+  if (session)
+    hello_at = now();
   if (session && (int)(have - acked) > 0 && (int)(have - sent) <= 0) {
     acked = have;
     ack_at = now();
@@ -167,7 +183,8 @@ static void send_host(void) {
       n = PIECE;
     u8 *f = frame[i].f;
     fast_headers(f, MXFAST_HDR + n);
-    fast_header(f + 42, MXFAST_TTY, 0, at, instance, 0);
+    /* c: the oldest byte it still has: a host that has less lost the rest */
+    fast_header(f + 42, MXFAST_TTY, 0, at, instance, acked);
     f[54] = n, f[55] = n >> 8;
     u32 r = at % RING, first = RING - r < n ? RING - r : n;
     memcpy(f + 42 + MXFAST_HDR, ring + r, first);
@@ -234,21 +251,37 @@ static unsigned int alarm_rang(void *arg) {
   return 0;
 }
 
+/* the console thread: what the host did not get, in its output */
+static void say_lost(void) {
+  char b[128];
+  u32 room = lost_room, gone = lost_gone;
+  if (room != said_room) {
+    put((const u8 *)b, (u32)sprintf(b, "\nmxfast: the console gave up %u bytes for room (a writer that could not wait)\n", room - said_room), 0);
+    said_room = lost_room; /* the line itself may have given way: not said again */
+  }
+  if (gone != said_gone) {
+    put((const u8 *)b, (u32)sprintf(b, "\nmxfast: the host said nothing for 3 s: %u bytes it had not taken were dropped\n", gone - said_gone), 0);
+    said_gone = gone;
+  }
+}
+
 static void thread(void *arg) {
   (void)arg;
   for (;;) {
     u32 t = now(), wait = 0;
-    if (session && t - hello_at > us_ticks(HOST_GONE_US)) {
+    say_lost();
+    if (session && older(hello_at, t, HOST_GONE_US)) {
       /* gone: what it did not take is dropped (it may have stopped at it) */
       int st;
       CpuSuspendIntr(&st);
+      lost_gone += w - acked;
       session = 0;
       sent = acked = w;
       CpuResumeIntr(st);
       freed();
     }
     if (session) {
-      if (sent != acked && t - ack_at > us_ticks(RESEND_US)) {
+      if (sent != acked && older(ack_at, t, RESEND_US)) {
         sent = acked; /* from where the host is */
         ack_at = t;
       }

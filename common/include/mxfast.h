@@ -63,7 +63,11 @@ enum {
            with 0 does not; a new session drops what the last did not take.
    TTY:    the PS2's console, to the host of the HELLO only: the host prints
            a byte once, in order, and answers each frame with what it has
-           (b); the PS2 sends again from there when no answer comes.
+           (b); the PS2 sends again from there when no answer comes. c: the
+           oldest byte the PS2 still has; a host that has less goes on from
+           there (the PS2 gave the rest up: its ring was full for a writer that
+           could not wait, or the host was silent for 3 s; it says so in the
+           console). Each answer counts as the host's HELLO.
    ANSWER: a result, b as above
 
    Writes leave the IOP without a copy and without lwIP: the data comes as frames,

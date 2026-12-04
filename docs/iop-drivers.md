@@ -136,8 +136,15 @@ tty output too) and Kprintf write into a ring of 16 KiB, and a thread sends it o
   priority or above, whose `rx` brings the answers; nor Kprintf in an interrupt: there the
   oldest bytes give way).
 - **A new session** (the next ps2client) starts at what is written next: nothing the last one
-  did not take, a test end marker for instance, reaches it. A host silent for 3 s is gone, and
-  ps2client says goodbye when it stops (a HELLO without session).
+  did not take, a test end marker for instance, reaches it. A host silent for 3 s (no HELLO, no
+  answer) is gone, and ps2client says goodbye when it stops (a HELLO without session).
+- **What the host did not get.** Each frame also says from where the console still has the
+  stream (`c`): bytes that gave way for room, or that a host taken for gone had not taken, are
+  given up, and a host that has less goes on from there at once. The console says so in its
+  output (an `mxfast:` line). Until 2026-12 the 3 s were compared unsigned with a HELLO's time
+  that the driver thread could set after the thread read the clock: now and then a host that had
+  just said HELLO was taken for gone, and the output after it never reached ps2client (its end
+  marker with it).
 - **Else by broadcast**, as udptty did (UDP to port 18194 through lwIP's socket, looked up when
   needed), for any client. At the start of the module the console waits up to 2 s for a HELLO
   first, so that the IOP's start-up messages reach the host that is there.
