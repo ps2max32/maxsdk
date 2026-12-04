@@ -94,6 +94,34 @@ which is the buffer shown: no second buffer, no textures, nothing else on the sc
 - 1080i (the BIOS's mode, FIELD: a film frame 2 and 3 fields at 60 Hz) and 1080p24
   (`mx_video_1080p24`, with `mx_video_1080p25`: 1080p30's timing with a line of 2750 and 2640
   clocks) both give a picture on the TV tried, over component.
+- Real fields, 60 a second in 1080i (`examples/moviehd` with a stream of 1920 x 540
+  pictures, made by ffmpeg's `interlace` and `separatefields` from 60 frames a second): no
+  3:2 judder, every field its own moment. FRAME mode, the 1088-line buffer as two field
+  pictures (lines 0 and 544; two buffers of their own would take 270 pages each, as 544 lines
+  end in half a page row): a field is sent into the half that is not on the screen at any
+  time in the field before its own, and DISPFB's DBY moves to it at its vblank. Decoding a
+  field 12.1 ms (the longest 13.7), sending 3.2 ms (4.7): 1200 fields (20 s) with none late
+  (SCPH-70004, 2026-12-03). The decoding time does not change with the bits: 35 to 61 KB a
+  field (q 6 to 2, 3.7 MB/s from `host:`) all 12.0-12.2 ms.
+- Big Buck Bunny from its 1080p60 version (Blender), 30 s with MPEG audio, I pictures at q 6,
+  on the SCPH-90006 (2026-12-04): 1080i60 (60 fields) with the rate held to 50 Mbit/s
+  (`-qmin 6 -b:v 40M -maxrate 50M -bufsize 6M`: at most 6.3 MB/s a second) plays its 1800
+  fields 0 to 6 fields behind (five runs; 0 to 114 fields sent just after their vblank), the
+  sound within -53 .. 11 ms: decoding 12.15 ms and the send with the file's packets 3.94 ms
+  are 16.1 of a field's 16.7 ms. Unheld, its fast scene asks 9.2 MB/s, the network's limit,
+  and 40 fields come late there. More room: the send beside the next field's decoding (two
+  pictures in EE memory, 4 MiB). 1080i50: 1500 fields, 3 late. 1080p24: 720 pictures,
+  none late, the sound within -13 .. 15 ms. What it took:
+  - the sound on a thread of its own (`<mx/movie.h>`), below the caller: MPEG audio is a
+    seventh of the EE, and in the caller's thread it came after each field's send; now it
+    runs while the caller sleeps on the IPU. Before: 568 fields late of 1800 (1080i60),
+    96 pictures of 720 (1080p24);
+  - reading for the sound only while 8 reads' room stays free in the stream's buffer: with
+    the buffer full every read moved 1.4 MB down (2 ms a field);
+  - `mx_gs_frame_begin` and `mx_gs_wait_vsync` sleep instead of spinning (a frame loop's
+    movie sound had no turn).
+  Open: which CSR.FIELD is the top field on a TV (`top0` / `top1`), the SCPH-70004, the HDD
+  for streams above the network's 9 MB/s.
 - 1280 x 720 in 720p (60 Hz, a picture 2 and 3 vblanks): decoding 10.8 ms. Its buffer is 240
   pages, so two would fit.
 - No 720p at 24 Hz: its line is 4125 clocks of 74.25 MHz with the picture in the first third.

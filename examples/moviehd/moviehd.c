@@ -13,6 +13,20 @@
    Make one with: ffmpeg -i in -vf scale=1920:1080 -c:v mpeg2video -g 1 -bf 0 -q:v 6 \
                     -c:a pcm_s16be -ar 48000 -ac 2 -f vob -muxrate 40000000 clip.mpg
 
+   Real fields (60 a second in 1080i, 50 in 1080i50): a stream whose
+   pictures are half the mode's height (1920 x 540) is taken as fields, top
+   field first, each shown once on the field it belongs to. The mode is then
+   in FRAME mode (a field reads every line of its picture) and the buffer
+   holds two field pictures, one above the other (lines 0 and 544): a field
+   is sent into the half that is not on the screen, at any time in the field
+   before its own, and shown by DISPFB's DBY from its vblank. Which field
+   number (CSR.FIELD) is the top field is the third argument: top0 (the
+   default) or top1. A field that is late moves the film two fields on, so
+   the order of top and bottom stays.
+
+     ffmpeg -i in -vf fps=60,scale=1920:1080,interlace=scan=tff,separatefields \
+            -r 60 -c:v mpeg2video -g 1 -bf 0 -q:v 6 -an -f mpeg2video fields.m2v
+
    It prints what the steps take and how far the film fell behind. */
 
 #include <mx/display.h>
@@ -22,7 +36,9 @@
 
 #define MBS (1920u / 16 * (1088u / 16)) /* the largest picture */
 
-static u64 tags[MX_MPEG_CHAIN_QW(MBS) * 2] MX_ALIGNED(64) MX_IRQ_BSS;
+/* one chain, or (fields) a chain for each half of the buffer, of half the
+   macroblocks each: a few quadwords more than one */
+static u64 tags[MX_MPEG_CHAIN_QW(MBS / 2) * 2 * 2] MX_ALIGNED(64) MX_IRQ_BSS;
 
 struct timing {
   u32 n, sum, worst; /* sum in 16 cycles */
@@ -71,7 +87,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[2], modes[i].name))
       mi = i;
   struct mx_video_mode mode = *modes[mi].m;
-  mode.ffmd = 0;
+  /* fields: pictures half the height of an interlaced mode */
+  u32 fields = mode.interlace && in->height * 2u <= mode.lines && in->height * 2u + 32u > mode.lines;
+  u32 top = argc > 3 && !strcmp(argv[3], "top1"); /* CSR.FIELD of the top field */
+  mode.ffmd = (u8)fields;
   if (mx_gs_init_video(&mode) < 0) {
     mx_printf("moviehd: this console does not give %s (no vblank)\n", modes[mi].name);
     MX_TEST_END(1);
@@ -83,27 +102,41 @@ int main(int argc, char **argv) {
             mode.hz);
   /* the buffer: the mode's active area, a pixel a clock, whole macroblocks high */
   u32 W = mode.vck_w, H = (mode.lines + 15u) & ~15u;
-  if (in->mbw * 16u > W || in->mbh * 16u > H) {
+  u32 FH = H / 2; /* fields: a half */
+  if (in->mbw * 16u > W || in->mbh * 16u > (fields ? FH : H)) {
     mx_printf("moviehd: the picture is larger than %s's %u x %u\n", modes[mi].name, W, H);
     MX_TEST_END(1);
     return 1;
   }
   struct mx_rt rt;
   u32 page = mx_vram_alloc(mx_rt_pages(W, H, MX_GS_PSM_CT16));
-  mx_rt_init(&rt, page, W, mode.lines, MX_GS_PSM_CT16, 0, MX_RT_NOZ);
-  u32 n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16,
-                         (W - in->mbw * 16u) / 2 & ~15u, (H - in->mbh * 16u) / 2 & ~15u, MX_TAG_END);
-  mx_printf("moviehd: the buffer: %u x %u, pages %u .. %u of 512; the chain %u quadwords\n", W, H, page,
-            page + mx_rt_pages(W, H, MX_GS_PSM_CT16) - 1, n);
-  struct mx_display d;
+  mx_rt_init(&rt, page, W, fields ? in->height : mode.lines, MX_GS_PSM_CT16, 0, MX_RT_NOZ);
+  u64 *chain[2] = {tags, tags};
+  u32 x0 = (W - in->mbw * 16u) / 2 & ~15u, n;
+  if (fields) {
+    n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, 0, MX_TAG_END);
+    chain[1] = tags + n * 2;
+    n += mx_movie_chain(mv, chain[1], MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, FH, MX_TAG_END);
+  } else {
+    n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0,
+                       (H - in->mbh * 16u) / 2 & ~15u, MX_TAG_END);
+  }
+  mx_printf("moviehd: the buffer: %u x %u, pages %u .. %u of 512; the chain %u quadwords%s\n", W, H,
+            page, page + mx_rt_pages(W, H, MX_GS_PSM_CT16) - 1, n,
+            fields ? "; fields: two halves of 544 lines, FRAME mode" : "");
+  if (fields)
+    mx_printf("moviehd: fields: the top field on CSR.FIELD %u\n", top);
+  struct mx_display d, dh[2]; /* fields: dh[half] shows that half */
   mx_display_init(&d, &rt);
+  dh[0] = dh[1] = d;
+  dh[1].c[1].dby = FH;
 
   /* A picture: decoded while the one before is on the screen; sent from the
      vblank it is due, top to bottom in less time than the screen takes to
      read the buffer, so the read-out never passes what is being written: no
      tear. A picture that is not decoded by its vblank goes out at the next
      one, and the film is that much behind. */
-  u32 pictures = 0, late = 0, v0 = 0;
+  u32 pictures = 0, late = 0, v0 = 0, sent_late = 0;
   s32 behind_min = 1 << 30, behind_max = -(1 << 30);
   for (;;) {
     u32 t0 = mx_count();
@@ -112,26 +145,48 @@ int main(int argc, char **argv) {
     took(&t_dec, mx_count() - t0);
 
     /* the vblank this picture is due: the film's rate on the screen's */
-    if (!pictures)
+    if (!pictures) {
       v0 = mx_gs.vsync + 1;
-    u32 due = v0 + late + (u32)((u64)pictures * mode.hz * in->rate_den / in->rate_num);
-    if ((s32)(mx_gs.vsync - due) >= 0) {
-      late += mx_gs.vsync - due + 1;
-      due = mx_gs.vsync + 1;
+      /* fields: sent in the field before its own, and the first (a top
+         field) on a vblank that starts the top field: the field number
+         flips every vblank, the one at vsync + 2 is the one now */
+      if (fields) {
+        u32 f = mx_video_field();
+        v0 = mx_gs.vsync + 2 + (f != top);
+      }
     }
-    for (u32 i = 0; (s32)(mx_gs.vsync - due) < 0; i++) {
+    /* fields: one a vblank (the stream's rate is the mode's) */
+    u32 due = v0 + late +
+              (fields ? pictures : (u32)((u64)pictures * mode.hz * in->rate_den / in->rate_num));
+    u32 at = fields ? due - 1 : due; /* from when it is sent */
+    if (fields && (s32)(mx_gs.vsync - at) > 0) {
+      /* late: by two fields, so top and bottom keep their places */
+      u32 by = (mx_gs.vsync - at + 1) & ~1u;
+      late += by;
+      due += by;
+      at += by;
+    } else if (!fields && (s32)(mx_gs.vsync - due) >= 0) {
+      late += mx_gs.vsync - due + 1;
+      due = at = mx_gs.vsync + 1;
+    }
+    for (u32 i = 0; (s32)(mx_gs.vsync - at) < 0; i++) {
       mx_sleep_us(200);
       if (i % 16 == 15)
         mx_movie_poll(mv);
     }
     t0 = mx_count();
-    mx_dma_chain(MX_CH_GIF, tags, 0);
+    u32 half = fields ? pictures & 1 : 0;
+    mx_dma_chain(MX_CH_GIF, chain[half], 0);
     mx_movie_shown(mv);
     mx_movie_poll(mv); /* the file's next pieces, while the picture is on its way */
     while (mx_dma_busy(MX_CH_GIF))
       mx_sleep_us(250);
     took(&t_send, mx_count() - t0);
-    if (!pictures)
+    if (fields) {
+      if ((s32)(mx_gs.vsync - due) >= 0)
+        sent_late++; /* its vblank passed while it was sent */
+      mx_display_show(&dh[half]); /* from its vblank */
+    } else if (!pictures)
       mx_display_apply(&d); /* the first picture is in the buffer */
     pictures++;
     if (pictures > 48) {
@@ -141,15 +196,17 @@ int main(int argc, char **argv) {
         behind_max = in->sound_behind_ms;
     }
   }
-  u32 fields = mx_gs.vsync - v0;
+  u32 vblanks = mx_gs.vsync - v0;
   /* the last picture stays while its sound plays out */
   for (int i = 0; i < 200 && in->sound && in->sound_left_ms; i++) {
     mx_movie_poll(mv);
     mx_sleep_us(5000);
   }
   mx_printf("moviehd: %u pictures in %u vblanks (%u expected), %u vblanks behind, %u slices in error\n",
-            pictures, fields, pictures ? (u32)((u64)pictures * mode.hz * in->rate_den / in->rate_num) : 0,
+            pictures, vblanks, pictures ? (u32)((u64)pictures * mode.hz * in->rate_den / in->rate_num) : 0,
             late, in->errors);
+  if (fields)
+    mx_printf("moviehd: fields: %u sent after their vblank had come\n", sent_late);
   mx_printf("moviehd: decoding a picture: %u us%s\n", in->decode_us, in->predicted ? " (P and B pictures)" : "");
   report("getting a picture (decoding, and the file when it is behind)", &t_dec);
   report("sending it to the GS, the file's packets apart beside it", &t_send);
