@@ -1575,8 +1575,11 @@ started without mxlink (PCSX2 with `-elf`, ps2link) prints it there, at `MX_TEST
 When a program is back with the IOP as mxlink left it, mxlink cleans up after it: open files, sockets,
 pad ports, the sound. Each of those calls gives up after a second; a server of the IOP that does not
 answer means an IOP reset, with the modules loaded again, as after a program that loaded its own
-(the screen says "the IOP did not answer: reset"). An IOP that does not answer at all cannot be reset
-from the EE: the PS2 must be switched off then.
+(the screen says "the IOP did not answer: reset"). The second is for the cleaning thread's calls only
+(`mx__sif_wait_tid`): a program that runs on beside the one that ended waits for a busy IOP as long
+as it takes. Before, its calls had the limit too while the kernel cleaned up: one that waited longer
+(k46_spawnloop, which swaps beside its children) could fail, and the IOP was reset under it. An IOP that does not
+answer at all cannot be reset from the EE: the PS2 must be switched off then.
 
 ## PCSX2
 

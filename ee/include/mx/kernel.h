@@ -395,6 +395,7 @@ void mx__fio_lock_init(void);
 int mx__fio_owner(void);
 void mx__fio_release(int (*gone)(int tid));
 extern u32 mx__sif_wait_limit, mx__sif_timeouts;
+extern int mx__sif_wait_tid; /* the thread the limit is for (0: any) */
 void mx__fio_ending(void (*stop)(void));
 
 /* The table, 0 without a kernel. */

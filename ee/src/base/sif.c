@@ -137,6 +137,7 @@ static void stuck_check1(int *told, u32 t0, int where, struct mx_sif_client *c) 
 #define stuck_check(told, t0, where) stuck_check1(told, t0, where, 0)
 
 extern u32 mx__sif_wait_limit, mx__sif_timeouts;
+static u32 wait_limit(void);
 static u32 send_cmd(int intr, u32 cid, void *pkt, u32 psize, mx_paddr src, u32 dest,
                     u32 dsize) {
   volatile u32 *h = uw(pkt);
@@ -176,7 +177,8 @@ static u32 send_cmd(int intr, u32 cid, void *pkt, u32 psize, mx_paddr src, u32 d
     /* the kernel's limit (mx__sif_wait_limit): an IOP that takes nothing
        more is reset, not waited for (0: not sent; an RPC's wait then gives
        up too) */
-    if (mx__sif_wait_limit && mx_count() - t0 > mx__sif_wait_limit) {
+    u32 limit = wait_limit();
+    if (limit && mx_count() - t0 > limit) {
       mx__sif_timeouts++;
       return 0;
     }
@@ -748,8 +750,19 @@ int mx_sif_wait(struct mx_sif_client *c) {
 
 /* The kernel's (mxlink's) limit for calls that would wait for ever, while it
    cleans up after a program: a server that does not answer then means an IOP
-   to reset. Cycles, 0: none. Each call that gave up counts. */
+   to reset. Cycles, 0: none. Each call that gave up counts. Only the calls
+   of the thread mx__sif_wait_tid (0: any) wait at most that long: the
+   programs' calls come here too, and one that runs on beside the program
+   that ended may wait longer for a busy IOP (its swap, its files) without
+   the IOP being gone; given up, its call failed and the IOP that was taken
+   for silent was reset under it. */
 u32 mx__sif_wait_limit, mx__sif_timeouts;
+int mx__sif_wait_tid;
+static u32 wait_limit(void) {
+  if (!mx__sif_wait_limit || (mx__sif_wait_tid && mx__sif_wait_tid != mx_bios_get_thread_id()))
+    return 0;
+  return mx__sif_wait_limit;
+}
 
 #ifndef MX_KERNEL
 /* A kernel's count of the calls that waited, by server and function, for
@@ -804,7 +817,7 @@ int mx__sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, 
   u32 t0 = mx_count(), server = c->server;
 #endif
   if (!wait)
-    wait = mx__sif_wait_limit;
+    wait = wait_limit();
   int r = 0;
   if (!wait)
     r = wait_done(c);
