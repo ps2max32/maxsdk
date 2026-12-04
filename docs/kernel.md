@@ -490,7 +490,9 @@ history: when the program in front ends, nobody comes in front by the kernel's c
   its graphics again after its game before its next frame, waiting for interrupts that only the
   front gets, and its screen stayed black when the front was left free. Otherwise, while a
   process (not the service) runs beside, the front stays free: the kernel's text screen,
-  `state=ready`. With only the service
+  `state=free` (ready for a program, but not a run's end: ps2client waits on for the end marker;
+  before, `state=ready`, and a host's program silent for 2 s after its child's end was taken for
+  ended). With only the service
   (or nothing) left, as before: the run's end, the shell. A process paused by the home button
   does not count; the kernel starts the shell only when none runs (`exec_shell_parked`).
 - **Claimed.** A claim (`front_claim`) of a free front is granted to any process. The frame code
