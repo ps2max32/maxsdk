@@ -170,7 +170,17 @@ static void stream(const char *name, const u8 *es, u32 es_size, const u8 *yuv, u
 
 /* A stream with P and B pictures (mx_mpeg_refs): every picture comes out, in
    the order of display, and is ffmpeg's within a margin (the two IDCTs'
-   differences add up from picture to picture). */
+   differences add up from picture to picture). Every other picture is given
+   out without out (mx_mpeg_shown, converted by mx_mpeg_convert), and the
+   frame given out last stays as it is while the next picture is decoded. */
+static u32 frame_sum(const struct mx_mpeg *m, const void *mbs) {
+  const volatile u32 *p = MX_UNCACHED((const u32 *)mbs); /* the DMAC's: past the cache */
+  u32 sum = 0;
+  for (u32 i = 0; i < (u32)m->mbw * m->mbh * 96u; i++)
+    sum = sum * 31 + p[i];
+  return sum;
+}
+
 static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *yuv, u32 yuv_size, u32 w,
                         u32 h) {
   static u8 frames[MX_MPEG_REF_BYTES(5, 4)] MX_ALIGNED(64) MX_IRQ_BSS;
@@ -186,14 +196,17 @@ static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *y
   mx_mpeg_init(&m, 0);
   u32 pos = 0, shown = 0, frame_bytes = w * h * 3 / 2, worst = 0, sum = 0, errors = 0, types = 0;
   int refs = 0, ended = 0;
+  const void *last = 0; /* the frame given out last, and its sum */
+  u32 last_sum = 0;
   for (;;) {
     int r = mx_mpeg_headers(&m, buf, size, &pos);
+    void *o = shown & 1 ? 0 : out;
     if (r == MX_MPEG_PICTURE) {
       if (!refs)
-        mx_mpeg_refs(&m, frames, 0);
+        mx_mpeg_refs(&m, frames);
       refs = 1;
       types |= 1u << m.type;
-      r = mx_mpeg_picture(&m, buf, size, &pos, out);
+      r = mx_mpeg_picture(&m, buf, size, &pos, o);
       errors += m.errors;
       CHECK(r == MX_MPEG_PICTURE || r == MX_MPEG_NONE);
       if (r != MX_MPEG_PICTURE && r != MX_MPEG_NONE)
@@ -201,7 +214,16 @@ static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *y
     } else {
       CHECK_EQ(r, MX_MPEG_END);
       ended = 1;
-      r = mx_mpeg_flush(&m, out);
+      r = mx_mpeg_flush(&m, o);
+    }
+    if (last) /* the decoder did not write the frame given out before */
+      CHECK_EQ(frame_sum(&m, last), last_sum);
+    if (r == MX_MPEG_PICTURE) {
+      last = mx_mpeg_shown(&m);
+      CHECK(last != 0);
+      last_sum = frame_sum(&m, last);
+      if (!o)
+        mx_mpeg_convert(&m, last, out);
     }
     if (r == MX_MPEG_PICTURE && (shown + 1) * frame_bytes <= yuv_size) {
       int max, mean;

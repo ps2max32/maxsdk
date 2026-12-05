@@ -15,9 +15,10 @@
 #include <mx/video.h>
 
 #define FB_W 640u
-#define MBS_MAX 1280u /* 640 x 512 */
+#define MBW_MAX 40u /* 640 x 512 */
+#define MBH_MAX 32u
 
-static u64 tags[2][(MX_MPEG_CHAIN_QW(MBS_MAX) + 3) * 2] MX_ALIGNED(64) MX_IRQ_BSS;
+static u64 tags[2][(MX_MOVIE_CHAIN_QW(MBW_MAX, MBH_MAX) + 3) * 2] MX_ALIGNED(64) MX_IRQ_BSS;
 static u64 clear[2 * 20] MX_ALIGNED(64) MX_IRQ_BSS;
 
 int main(int argc, char **argv) {
@@ -35,10 +36,12 @@ int main(int argc, char **argv) {
             in->rate_num, in->rate_den, in->sound ? "with sound" : "no sound");
 
   mx_gs_init_mode(FB_W, fb_h, pal ? MX_GS_PAL : 0);
+  /* P and B pictures: the GS converts them, in pages of its own */
+  u32 work = in->predicted ? mx_vram_alloc(MX_MBSHOW_PAGES) : 0;
   for (int b = 0; b < 2; b++) {
     /* a frame's chain for buffer b: the picture in its middle, then FINISH */
     u32 n = mx_movie_chain(mv, tags[b], MX_GS_PAGE(mx_gs.rt[b].fbp), mx_gs.rt[b].fbw, MX_GS_PSM_CT32,
-                           (FB_W - in->mbw * 16u) / 2, (fb_h - in->mbh * 16u) / 2, MX_TAG_CNT);
+                           (FB_W - in->mbw * 16u) / 2, (fb_h - in->mbh * 16u) / 2, work, MX_TAG_CNT);
     u64 *c = tags[b] + 2 * n;
     *c++ = mx_dmatag(MX_TAG_END, 2, MX_PADDR_NONE, 0);
     *c++ = 0;

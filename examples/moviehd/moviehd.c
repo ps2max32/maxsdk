@@ -34,11 +34,13 @@
 #include <mx/mx.h>
 #include <mx/video.h>
 
-#define MBS (1920u / 16 * (1088u / 16)) /* the largest picture */
+/* the largest picture: 1920 x 1088 */
+#define MBW 120u
+#define MBH 68u
 
 /* one chain, or (fields) a chain for each half of the buffer, of half the
-   macroblocks each: a few quadwords more than one */
-static u64 tags[MX_MPEG_CHAIN_QW(MBS / 2) * 2 * 2] MX_ALIGNED(64) MX_IRQ_BSS;
+   rows each: a few quadwords more than one */
+static u64 tags[MX_MOVIE_CHAIN_QW(MBW, MBH / 2) * 2 * 2] MX_ALIGNED(64) MX_IRQ_BSS;
 
 struct timing {
   u32 n, sum, worst; /* sum in 16 cycles */
@@ -65,8 +67,9 @@ int main(int argc, char **argv) {
   }
   struct mx_movie *mv = mx_movie_open(path, MX_MOVIE_RGB16);
   const struct mx_movie_info *in = mv ? mx_movie_info(mv) : 0;
-  if (!mv || (u32)in->mbw * in->mbh > MBS) {
-    mx_printf("moviehd: %s: cannot open it, no picture in it, or more than %u macroblocks\n", path, MBS);
+  if (!mv || in->mbw > MBW || in->mbh > MBH) {
+    mx_printf("moviehd: %s: cannot open it, no picture in it, or larger than %u x %u\n", path,
+              MBW * 16, MBH * 16);
     MX_TEST_END(1);
     return 1;
   }
@@ -111,15 +114,23 @@ int main(int argc, char **argv) {
   struct mx_rt rt;
   u32 page = mx_vram_alloc(mx_rt_pages(W, H, MX_GS_PSM_CT16));
   mx_rt_init(&rt, page, W, fields ? in->height : mode.lines, MX_GS_PSM_CT16, 0, MX_RT_NOZ);
+  /* P and B pictures: the GS converts them, in the two pages the buffer leaves */
+  u32 work = in->predicted ? mx_vram_alloc(MX_MBSHOW_PAGES) : 0;
   u64 *chain[2] = {tags, tags};
   u32 x0 = (W - in->mbw * 16u) / 2 & ~15u, n;
   if (fields) {
-    n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, 0, MX_TAG_END);
+    n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, 0, work, MX_TAG_END);
     chain[1] = tags + n * 2;
-    n += mx_movie_chain(mv, chain[1], MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, FH, MX_TAG_END);
+    n += mx_movie_chain(mv, chain[1], MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0, FH, work,
+                        MX_TAG_END);
   } else {
     n = mx_movie_chain(mv, tags, MX_GS_PAGE(page), rt.fbw, MX_GS_PSM_CT16, x0,
-                       (H - in->mbh * 16u) / 2 & ~15u, MX_TAG_END);
+                       (H - in->mbh * 16u) / 2 & ~15u, work, MX_TAG_END);
+  }
+  if (!n || (in->predicted && work == ~0u)) {
+    mx_printf("moviehd: no GS memory or chain for the picture\n");
+    MX_TEST_END(1);
+    return 1;
   }
   mx_printf("moviehd: the buffer: %u x %u, pages %u .. %u of 512; the chain %u quadwords%s\n", W, H,
             page, page + mx_rt_pages(W, H, MX_GS_PSM_CT16) - 1, n,
@@ -179,8 +190,11 @@ int main(int argc, char **argv) {
     mx_dma_chain(MX_CH_GIF, chain[half], 0);
     mx_movie_shown(mv);
     mx_movie_poll(mv); /* the file's next pieces, while the picture is on its way */
-    while (mx_dma_busy(MX_CH_GIF))
-      mx_sleep_us(250);
+    /* P and B pictures: the next is decoded while the GS shows this one
+       (the movie waits for the GIF channel before it changes the chain) */
+    if (!in->predicted || fields)
+      while (mx_dma_busy(MX_CH_GIF))
+        mx_sleep_us(250);
     took(&t_send, mx_count() - t0);
     if (fields) {
       if ((s32)(mx_gs.vsync - due) >= 0)
@@ -210,6 +224,28 @@ int main(int argc, char **argv) {
   mx_printf("moviehd: decoding a picture: %u us%s\n", in->decode_us, in->predicted ? " (P and B pictures)" : "");
   report("getting a picture (decoding, and the file when it is behind)", &t_dec);
   report("sending it to the GS, the file's packets apart beside it", &t_send);
+#ifdef MX_MPEG_PROF
+  /* built with EXTRA_CFLAGS=-DMX_MPEG_PROF: the decoder's time by stage and
+     picture type, a picture's mean in us (docs/video-plan.md, V6) */
+  for (u32 t = 0; t < 3; t++) {
+    const struct mx_mpeg_prof *pf = &mx_mpeg_prof;
+    u32 n = pf->pictures[t];
+    if (!n)
+      continue;
+    u64 rest = pf->slices[t] - pf->predict[t] - pf->wait[t] - pf->add[t];
+    mx_printf("prof %c: %u pictures; a picture: slices %u us = predict %u + wait %u + add %u + rest %u; "
+              "csc %u us\n",
+              "IPB"[t], n, us(pf->slices[t] / n), us(pf->predict[t] / n), us(pf->wait[t] / n),
+              us(pf->add[t] / n), us(rest / n), us(pf->csc[t] / n));
+    mx_printf("prof %c: macroblocks a picture: %u coded + %u passed over; intra %u, with blocks %u, "
+              "no blocks %u; both directions %u, field %u\n",
+              "IPB"[t], pf->mbs[t] / n, pf->skipped[t] / n, pf->intra[t] / n, pf->coded[t] / n,
+              pf->nocoef[t] / n, pf->bidir[t] / n, pf->field[t] / n);
+    mx_printf("prof %c: in the prediction: DMA %u us, pixels %u us; blocks by mode %u %u %u %u\n", "IPB"[t],
+              us(pf->fetch[t] / n), us(pf->compute[t] / n), pf->modes[t][0] / n, pf->modes[t][1] / n,
+              pf->modes[t][2] / n, pf->modes[t][3] / n);
+  }
+#endif
   if (in->sound)
     mx_printf("moviehd: sound: behind the picture by %d .. %d ms after the first two seconds; "
               "%u jumps, %u times dry\n", behind_min, behind_max, in->sound_jumps, in->sound_dry);

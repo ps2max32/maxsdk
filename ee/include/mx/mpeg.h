@@ -65,9 +65,10 @@ struct mx_mpeg {
   u8 have_seq, dc_prec, frame_dct, conceal, q_type, vlc_fmt, alt_scan;
   u8 f_code[2][2]; /* [forward, backward][horizontal, vertical] */
   u8 full_pel[2];  /* MPEG-1: vectors in whole pixels */
-  u8 *frames;      /* mx_mpeg_refs: three pictures as macroblocks of Y, Cb, Cr */
-  s16 *block;      /* where BDEC writes a macroblock */
-  u8 ref[2], spare; /* the frames of the older and the newer reference picture, and the third */
+  u8 *frames;      /* mx_mpeg_refs: MX_MPEG_FRAMES pictures as macroblocks of Y, Cb, Cr */
+  u32 frames_pa;   /* their physical address */
+  u8 ref[2], shown; /* the frames of the older and the newer reference picture, and of the
+                       picture given out last (MX_MPEG_NO_FRAME: none yet) */
   u8 nrefs;        /* reference pictures decoded (2: both there) */
   u8 held;         /* the newer reference has not been given out yet */
   u8 iq_load[2];   /* the IPU has not got iq[n] yet */
@@ -90,7 +91,8 @@ int mx_mpeg_headers(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos);
 int mx_mpeg_next_type(const u8 *buf, u32 size, u32 pos);
 
 /* Decode the picture whose slices are at *pos (after mx_mpeg_headers) to
-   out: mbw * mbh macroblocks. MX_MPEG_PICTURE: done, *pos after it.
+   out: mbw * mbh macroblocks (with mx_mpeg_refs out may be 0: the picture
+   given out is then mx_mpeg_shown's, not converted). MX_MPEG_PICTURE: done, *pos after it.
    MX_MPEG_SKIPPED: not an I frame picture; *pos after it, out untouched.
    MX_MPEG_MORE: *pos unchanged (out may be written in part). out is
    written by the DMAC: mx_dcache_invalidate it before reading it. */
@@ -99,20 +101,32 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
 /* P and B pictures too (without this they are skipped): memory for the
    pictures that others are predicted from. After mx_mpeg_headers has found
    the first picture (the sizes come from it):
-     frames   MX_MPEG_REF_BYTES(mbw, mbh) bytes for three pictures, read and
-              written by the EE and read by the DMAC: 16-byte aligned, one
-              physical piece (core or pinned memory)
-     block    768 bytes the DMAC writes, a macroblock at a time: best in the
-              scratchpad (0: its first 768 bytes, 0x7000_0000), else as frames
+     frames   MX_MPEG_REF_BYTES(mbw, mbh) bytes for four pictures, read and
+              written by the DMAC only, through the scratchpad: 64-byte
+              aligned, one physical piece (core or pinned memory)
+   The decoder uses all of the scratchpad while it decodes a picture.
    Every picture is then decoded a macroblock a BDEC command to Y, Cb, Cr,
-   the prediction added on the EE, and converted to RGB by CSC when it is
-   its turn to be shown: mx_mpeg_picture gives the pictures in the order of
-   display, a reference picture when the next one has been decoded
+   the prediction added on the EE: mx_mpeg_picture gives the pictures in the
+   order of display, a reference picture when the next one has been decoded
    (MX_MPEG_NONE: nothing to show for this one), and mx_mpeg_flush the last.
+   A picture given out is converted to RGB in out by CSC, or, with no out,
+   stays as macroblocks (RAW8, <mx/ipu.h>) at mx_mpeg_shown for the GS to
+   convert while it shows them (<mx/mbshow.h>): the next picture is decoded
+   into another frame, so the GS may read it until the one after is given
+   out.
    Frame pictures with frame and field prediction; field pictures and dual
    prime are skipped. Several times the IDEC path's time (docs/ipu.md). */
-#define MX_MPEG_REF_BYTES(mbw, mbh) (3u * (mbw) * (mbh) * 384u)
-void mx_mpeg_refs(struct mx_mpeg *m, void *frames, void *block);
+#define MX_MPEG_FRAMES 4u
+#define MX_MPEG_NO_FRAME 0xFFu
+#define MX_MPEG_REF_BYTES(mbw, mbh) \
+  (MX_MPEG_FRAMES * (mbw) * (mbh) * 384u + 256u) /* and the prediction's DMA chain */
+void mx_mpeg_refs(struct mx_mpeg *m, void *frames);
+/* With mx_mpeg_refs: the macroblocks (RAW8) of the picture given out last,
+   in frames; 0 before the first. */
+const void *mx_mpeg_shown(const struct mx_mpeg *m);
+/* RAW8 macroblocks at mbs (mbw * mbh, one physical piece, not in the data
+   cache) to out as the decoder's RGB, by the IPU's CSC. */
+void mx_mpeg_convert(const struct mx_mpeg *m, const void *mbs, void *out);
 /* At the stream's end (MX_MPEG_END): the picture still held, to out.
    MX_MPEG_PICTURE, or MX_MPEG_NONE if there is none. */
 int mx_mpeg_flush(struct mx_mpeg *m, void *out);
@@ -136,5 +150,23 @@ void mx_mpeg_raster(const struct mx_mpeg *m, const void *mbs, void *out, u32 str
 #define MX_MPEG_CHAIN_QW(mbs) (6 * (mbs) + 5)
 u32 mx_mpeg_chain(u64 *tags, const struct mx_mpeg *m, const void *mbs, u32 dbp, u32 dbw, u32 psm,
                   u32 x, u32 y, u32 end_id);
+
+#ifdef MX_MPEG_PROF
+/* Built with -DMX_MPEG_PROF: where a P/B-capable decoding's time goes, by
+   picture type ([MX_MPEG_I - 1] .. [MX_MPEG_B - 1]), in CPU cycles. For
+   measurements only (docs/video-plan.md, V6). */
+struct mx_mpeg_prof {
+  u32 pictures[3];
+  u64 slices[3];  /* all of the picture's slices */
+  u64 predict[3]; /* the prediction (copy_mb), passed over and coded macroblocks */
+  u64 wait[3];    /* waiting for BDEC after the prediction */
+  u64 add[3];     /* the blocks into the picture */
+  u64 fetch[3], compute[3]; /* in the prediction: the reference by DMA, the pixels */
+  u32 modes[3][4]; /* blocks predicted by half-pixel mode */
+  u64 csc[3];     /* the picture shown, converted (it is the one before for I/P) */
+  u32 mbs[3], skipped[3], intra[3], coded[3], bidir[3], field[3], nocoef[3];
+};
+extern struct mx_mpeg_prof mx_mpeg_prof;
+#endif
 
 #endif

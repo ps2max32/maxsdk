@@ -15,18 +15,22 @@
    with P and B pictures (leave -g 1 -bf 0 out; a third of the size or less)
    is found out when the movie is opened and decoded with the EE's help, at
    several times the cost (ipu.md: 720 x 576 in 21 ms, 640 x 384 in 12 ms,
-   against 5 and 3 ms). It takes three more pictures of pinned
-   memory and the scratchpad's first 768 bytes while a picture is decoded.
+   against 5 and 3 ms). It takes four pictures of pinned memory as
+   macroblocks (384 bytes each) and the scratchpad's first 768 bytes while a
+   picture is decoded.
 
    The movie decodes into a buffer of its own; the program puts the picture
    on the screen: mx_movie_chain builds the DMA chain that sends it into a
    texture or a frame buffer, once, and the program sends that chain after
-   every new picture.
+   every new picture. For a stream with P and B pictures that chain has the
+   GS convert the macroblocks to RGB as it draws them (<mx/mbshow.h>: the
+   EE and the IPU are free for the next picture meanwhile), with
+   MX_MBSHOW_PAGES pages of GS memory of its own.
 
    In a frame loop (a movie as a texture, a background, a cut scene):
 
      struct mx_movie *mv = mx_movie_open("host:intro.mpg", MX_MOVIE_RGB16);
-     mx_movie_chain(mv, tags, tbp, tbw, MX_GS_PSM_CT16, 0, 0, MX_TAG_RET);
+     mx_movie_chain(mv, tags, tbp, tbw, MX_GS_PSM_CT16, 0, 0, work, MX_TAG_RET);
      each frame:
        if (mx_movie_update(mv) > 0)   -- a new picture: call the chain in this frame
        ...
@@ -39,13 +43,15 @@
    and played by another, below the caller's priority: it runs while the
    caller sleeps (the IPU decoding a picture, a vblank waited for), so the
    caller must wait asleep, not spin. Memory: the stream's buffer (1.5 MiB),
-   the picture (512 or 1024 bytes a macroblock) and the threads' stacks are
+   the picture (512 or 1024 bytes a macroblock; with P and B pictures only
+   once mx_movie_picture or mx_movie_raster asks for it) and the threads' stacks are
    pinned (<mx/mem.h>), 1.1 MiB more is pageable.
    One movie decodes at a time (the IPU is one); the calls are for one
    thread. A movie with sound plays mxsnd's stream from its sound thread:
    the program plays no other sound (<mx/snd.h>: one thread plays) while it
    is open. */
 
+#include <mx/mbshow.h>
 #include <mx/mpeg.h>
 #include <mx/types.h>
 
@@ -81,13 +87,32 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags);
 void mx_movie_close(struct mx_movie *m);
 const struct mx_movie_info *mx_movie_info(const struct mx_movie *m);
 
-/* The decoded picture: mbw * mbh macroblocks (<mx/mpeg.h>), pinned, written
-   by the DMAC (mx_dcache_invalidate before reading it on the EE). */
-void *mx_movie_picture(const struct mx_movie *m);
-/* mx_mpeg_chain for that buffer: MX_MPEG_CHAIN_QW(mbw * mbh) quadwords at
-   tags. */
-u32 mx_movie_chain(const struct mx_movie *m, u64 *tags, u32 dbp, u32 dbw, u32 psm, u32 x, u32 y,
-                   u32 end_id);
+/* The decoded picture: mbw * mbh macroblocks of RGB (<mx/mpeg.h>), pinned,
+   written by the DMAC (mx_dcache_invalidate before reading it on the EE).
+   With P and B pictures made from the decoder's macroblocks by the IPU's
+   CSC when asked for (the memory taken then: 0 without it). */
+void *mx_movie_picture(struct mx_movie *m);
+
+/* The chain that shows the picture in GS memory: buffer dbp (64-word
+   blocks) of width dbw (64 pixels), format psm (CT32 or CT24; CT16 or
+   CT16S), its top left at x, y; end_id MX_TAG_END, MX_TAG_RET (called) or
+   MX_TAG_CNT (the caller's chain goes on after it). tags:
+   MX_MOVIE_CHAIN_QW(mbw, mbh) quadwords, core memory or pinned, one piece.
+   Returns the quadwords used, 0 if it cannot.
+   I pictures only: mx_mpeg_chain of the RGB picture (psm as MX_MOVIE_RGB16
+   chose); work is not used. P and B pictures: mx_mbshow_chain of the
+   decoder's macroblocks, with work the first of MX_MBSHOW_PAGES pages of
+   GS memory; the movie points the chain at each new picture as it gives it
+   out (up to four chains).
+   Before the movie changes what a chain reads (the RGB picture, or with P
+   and B pictures the chain itself) it waits, asleep, until the GIF channel
+   has stopped: a chain may be sent while the next picture is decoded (with
+   P and B pictures all of the decoding overlaps it). */
+#define MX_MOVIE_CHAIN_QW(mbw, mbh)                                                                \
+  (MX_MBSHOW_QW(mbw, mbh) > MX_MPEG_CHAIN_QW((mbw) * (mbh)) ? MX_MBSHOW_QW(mbw, mbh)              \
+                                                             : MX_MPEG_CHAIN_QW((mbw) * (mbh)))
+u32 mx_movie_chain(struct mx_movie *m, u64 *tags, u32 dbp, u32 dbw, u32 psm, u32 x, u32 y,
+                   u32 work, u32 end_id);
 
 /* The picture as lines of pixels (mx_mpeg_raster): mbw * 16 wide, mbh * 16
    high, CT32's pixels or CT16's, for a texture of a graphics library:
@@ -95,7 +120,7 @@ u32 mx_movie_chain(const struct mx_movie *m, u64 *tags, u32 dbp, u32 dbw, u32 ps
      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mbw * 16, mbh * 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
    A copy of the picture (0.4 MiB a 100 000 pixels): where the program
    writes GS memory itself, mx_movie_chain is the way without one. */
-void mx_movie_raster(const struct mx_movie *m, void *out, u32 stride);
+void mx_movie_raster(struct mx_movie *m, void *out, u32 stride);
 
 /* Once a frame: decodes the next picture when its time has come (by the
    EE's clock from the first call) and keeps the sound going. Returns 1: a

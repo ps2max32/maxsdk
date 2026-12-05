@@ -6,6 +6,7 @@
    16.7 in the caller's thread). */
 
 #include <mx/cpu.h>
+#include <mx/mbshow.h>
 #include <mx/mem.h>
 #include <mx/mx.h>
 #include <mx/movie.h>
@@ -24,6 +25,7 @@
 #define ABUF (128u << 10)      /* the sound's bytes from the file, for the sound thread */
 #define SND_SLEEP_US 4000u     /* the sound thread's turn */
 #define HZ 294912000ull        /* the EE's clock, mx_count */
+#define MOVIE_CHAINS 4
 
 struct mx_movie {
   struct mx_movie_info info;
@@ -34,7 +36,10 @@ struct mx_movie {
   /* the video stream, read by the EE (headers) and the DMAC */
   u8 *es;
   u32 es_max, ahead, have, pos;
-  u8 *pix;
+  u8 *pix;    /* the picture as RGB; P and B pictures: made when asked for */
+  u8 pix_old; /* P and B pictures: pix is not the picture given out last */
+  u8 nchains;
+  u64 *chains[MOVIE_CHAINS]; /* P and B pictures: mx_mbshow_chain's, for mx_mbshow_source */
   u8 *frames; /* a stream with P and B pictures: mx_mpeg_refs' memory */
   u8 flushed;
   u8 loop, paused, over;
@@ -565,9 +570,6 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   m->info.rate_num = m->mpeg.rate_num, m->info.rate_den = m->mpeg.rate_den;
   u32 mbs = (u32)m->mpeg.mbw * m->mpeg.mbh;
   m->ahead = mbs > 1620 ? 448u << 10 : 192u << 10;
-  m->pix = mx_dma_alloc(mbs * (m->info.rgb16 ? 512 : 1024));
-  if (!m->pix)
-    goto fail;
   /* other pictures than I: look at the second picture's type (it is within
      the first megabyte), and take the memory for the references */
   int next;
@@ -578,8 +580,12 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
     m->frames = mx_dma_alloc(MX_MPEG_REF_BYTES(m->mpeg.mbw, m->mpeg.mbh));
     if (!m->frames)
       goto fail;
-    mx_mpeg_refs(&m->mpeg, m->frames, 0);
+    mx_mpeg_refs(&m->mpeg, m->frames);
     m->info.predicted = 1;
+  } else {
+    m->pix = mx_dma_alloc(mbs * (m->info.rgb16 ? 512 : 1024));
+    if (!m->pix)
+      goto fail;
   }
   /* sound, if the file's start had samples (decoded here, before there is
      a sound thread) */
@@ -637,7 +643,7 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   m->at_end = m->at_picture = m->flushed = m->over = 0;
   m->have = m->pos = m->raw_have = 0;
   if (m->frames)
-    mx_mpeg_refs(&m->mpeg, m->frames, 0);
+    mx_mpeg_refs(&m->mpeg, m->frames);
   /* the sound starts again with the first picture shown; what mxsnd still
      holds plays out */
   m->started = m->start_req = 0;
@@ -716,15 +722,63 @@ void mx_movie_pause(struct mx_movie *m, int on) {
 }
 
 const struct mx_movie_info *mx_movie_info(const struct mx_movie *m) { return &m->info; }
-void *mx_movie_picture(const struct mx_movie *m) { return m->pix; }
-
-u32 mx_movie_chain(const struct mx_movie *m, u64 *tags, u32 dbp, u32 dbw, u32 psm, u32 x, u32 y,
-                   u32 end_id) {
-  return mx_mpeg_chain(tags, &m->mpeg, m->pix, dbp, dbw, psm, x, y, end_id);
+void *mx_movie_picture(struct mx_movie *m) {
+  if (!m->info.predicted)
+    return m->pix;
+  /* P and B pictures: the macroblocks converted now, the first time asked */
+  if (!m->pix) {
+    m->pix = mx_dma_alloc((u32)m->mpeg.mbw * m->mpeg.mbh * (m->info.rgb16 ? 512 : 1024));
+    if (!m->pix)
+      return 0;
+    m->pix_old = 1;
+  }
+  const void *mbs = mx_mpeg_shown(&m->mpeg);
+  if (m->pix_old && mbs) {
+    mx_mpeg_convert(&m->mpeg, mbs, m->pix);
+    m->pix_old = 0;
+  }
+  return m->pix;
 }
 
-void mx_movie_raster(const struct mx_movie *m, void *out, u32 stride) {
-  mx_mpeg_raster(&m->mpeg, m->pix, out, stride);
+u32 mx_movie_chain(struct mx_movie *m, u64 *tags, u32 dbp, u32 dbw, u32 psm, u32 x, u32 y,
+                   u32 work, u32 end_id) {
+  if (!m->info.predicted)
+    return mx_mpeg_chain(tags, &m->mpeg, m->pix, dbp, dbw, psm, x, y, end_id);
+  if (m->nchains == MOVIE_CHAINS)
+    return 0;
+  const void *mbs = mx_mpeg_shown(&m->mpeg);
+  u32 n = mx_mbshow_chain(tags, m->mpeg.mbw, m->mpeg.mbh, mbs ? mbs : m->frames, dbp, dbw, psm, x,
+                          y, work, end_id);
+  if (n)
+    m->chains[m->nchains++] = tags;
+  return n;
+}
+
+void mx_movie_raster(struct mx_movie *m, void *out, u32 stride) {
+  void *pix = mx_movie_picture(m);
+  if (pix)
+    mx_mpeg_raster(&m->mpeg, pix, out, stride);
+}
+
+/* Until a chain of the movie the GIF channel may be sending has been read:
+   the picture's pixels, or with P and B pictures the chain itself, change
+   after it. Asleep: the reading and sound threads run meanwhile. */
+static void gif_idle(void) {
+  while (mx_dma_busy(MX_CH_GIF))
+    mx_sleep_us(250);
+}
+
+/* A picture given out: P and B pictures are shown from the decoder's frame */
+static void given(struct mx_movie *m) {
+  m->info.pictures++;
+  m->played++;
+  if (!m->info.predicted)
+    return;
+  m->pix_old = 1;
+  gif_idle();
+  const void *mbs = mx_mpeg_shown(&m->mpeg);
+  for (u32 i = 0; i < m->nchains; i++)
+    mx_mbshow_source(m->chains[i], m->mpeg.mbw, m->mpeg.mbh, mbs);
 }
 
 void mx_movie_poll(struct mx_movie *m) { ahead(m); }
@@ -743,10 +797,9 @@ int mx_movie_decode(struct mx_movie *m) {
       if (r != MX_MPEG_PICTURE) {
         /* the end: the reference picture still to be shown, then from the
            start again or over */
-        if (!m->flushed && mx_mpeg_flush(&m->mpeg, m->pix) == MX_MPEG_PICTURE) {
+        if (!m->flushed && mx_mpeg_flush(&m->mpeg, m->info.predicted ? 0 : m->pix) == MX_MPEG_PICTURE) {
           m->flushed = 1;
-          m->info.pictures++;
-          m->played++;
+          given(m);
           return 1;
         }
         if (!m->loop || !m->played || mx_movie_rewind(m) < 0) {
@@ -757,8 +810,10 @@ int mx_movie_decode(struct mx_movie *m) {
       }
       m->at_picture = 1;
     }
+    if (!m->info.predicted)
+      gif_idle(); /* the IPU writes the picture's pixels */
     u32 t0 = mx_count();
-    int r = mx_mpeg_picture(&m->mpeg, m->es, m->have, &m->pos, m->pix);
+    int r = mx_mpeg_picture(&m->mpeg, m->es, m->have, &m->pos, m->info.predicted ? 0 : m->pix);
     if (r == MX_MPEG_MORE) {
       if (!fill(m, 1)) { /* cut off inside a picture */
         m->at_picture = 0;
@@ -780,8 +835,7 @@ int mx_movie_decode(struct mx_movie *m) {
     }
     if (r != MX_MPEG_PICTURE)
       continue; /* passed over, or decoded with nothing to show yet */
-    m->info.pictures++;
-    m->played++;
+    given(m);
     return 1;
   }
 }
