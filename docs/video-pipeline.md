@@ -127,8 +127,22 @@ only the parser and the residual block change.
    REFs and 1212 cycles (33 ms), bound by UNPACK's writes; zero vectors 742 (20 ms). So the
    frames are in columns since (`<mx/vpic.h>`): decoder, mbshow and their tests changed; the
    EE path costs 68.0 ms a 1080 picture instead of 65.6 (more, smaller REFs for its tiles,
-   two puts a macroblock). Real streams' vectors and coded blocks to be counted next (skipped
-   macroblocks have no residual).
+   two puts a macroblock). Counted in a real stream (Big Buck Bunny 1080p24, 20 Mbit/s, IBBP;
+   moviehd built with -DMX_MPEG_PROF, SCPH-90006, 2026-12-05), a B picture's 8160 macroblocks:
+   2533 passed over, 4380 without blocks, 1246 with; 2069 from both directions; 3.5 REFs a
+   macroblock, 366 000 quadwords: the VIF about 13 ms a picture (UNPACK-bound), beside the
+   EE. The EE's B picture today: pixels 27 ms, the requests, tiles and chain (`issue`) 17 ms
+   (615 cycles a macroblock), puts 5.5, blocks added 1.9, parsing 11 + BDEC wait 1.6, the
+   rest of the loop about 6. With the pixels on VU1 (and the B macroblocks straight to the
+   GS, never back to memory) the EE keeps parsing and the chain: about 30 ms if `issue` stays
+   as it is. P pictures (a quarter here) stay on the EE: 69 ms (pixels 17, issue 13.5, puts
+   5.9). So the mean of 41.7 ms needs `issue` cheaper too, for P and B alike. Done the same
+   day: `issue` computes a block's request and tile at once and writes its REF tags straight
+   into a chain of its own (two, the items in turn) through UCAB (uncached writes were a third
+   of it), and a macroblock goes to its frame by one fromSPR destination chain (tags in
+   front of Y and of the chroma) instead of two transfers: B `issue` 17 -> 10.3 ms (370
+   cycles a macroblock), puts 5.5 -> 2.3; 1080p24 P/B 68.0 -> 62.4 ms a picture, 640 x 384
+   7.36 -> 6.69 ms. `issue` will build VIF chains for VU1 next, so it was left there.
 3. **Predict + reconstruct on VU1** (half pixel, both directions, the residual), against the
    EE's results bit for bit.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.

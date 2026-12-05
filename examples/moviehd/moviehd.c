@@ -244,6 +244,17 @@ int main(int argc, char **argv) {
     mx_printf("prof %c: in the prediction: DMA %u us, pixels %u us; blocks by mode %u %u %u %u\n", "IPB"[t],
               us(pf->fetch[t] / n), us(pf->compute[t] / n), pf->modes[t][0] / n, pf->modes[t][1] / n,
               pf->modes[t][2] / n, pf->modes[t][3] / n);
+    /* what the VIF would take to bring them into VU1 (docs/vif.md: UNPACK
+       V4-8U writes about 2.4 cycles a VU quadword, 4 of them a quadword read;
+       BDEC's residual 295 cycles a macroblock with blocks) */
+    u64 vif = pf->ref_qw[t] * 4 * 24 / 10 + (u64)(pf->coded[t] + pf->intra[t]) * 295;
+    mx_printf("prof %c: predicted %u macroblocks a picture, %u REFs (%u.%u a macroblock), %u qw; "
+              "VIF about %u us\n",
+              "IPB"[t], pf->predicted[t] / n, pf->refs[t] / n,
+              pf->predicted[t] ? pf->refs[t] / pf->predicted[t] : 0,
+              pf->predicted[t] ? pf->refs[t] * 10 / pf->predicted[t] % 10 : 0, (u32)(pf->ref_qw[t] / n),
+              us(vif / n));
+    mx_printf("prof %c: issue %u us, put %u us\n", "IPB"[t], us(pf->issue_t[t] / n), us(pf->put_t[t] / n));
   }
 #endif
   if (in->sound)

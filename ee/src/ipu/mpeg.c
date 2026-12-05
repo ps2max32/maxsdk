@@ -328,17 +328,17 @@ int mx_mpeg_flush(struct mx_mpeg *m, void *out) {
 
 enum { MB_INTRA = 1, MB_PATTERN = 2, MB_BWD = 4, MB_FWD = 8, MB_QUANT = 16 };
 
-/* A block to predict: w x h pixels of Y (c 0) or of Cb and Cr together
-   (c 1) to dst, from (x, y) of the reference's plane (of its field: lines
-   first + y * step), mode: half a pixel to the right (1), down (2), both
-   (3). Its tile: the lines l0 .. l0 + nl - 1 of the columns it touches
-   (one, or two: the second nl quadwords on), fetched to spr. */
+/* A block to predict: h lines of Y (c 0, 16 pixels) or of Cb and Cr
+   together (c 1, 8 each) to dst, a line dstep words after the one before;
+   from its tile in the scratchpad (spr): the lines it needs of the
+   reference's columns it touches (one, or two: the second next words on),
+   its first pixel o pixels into the first column, a line adv words after
+   the one before (2 for a frame's lines, 4 for a field's), mode: half a
+   pixel to the right (1), down (2), both (3). */
 struct req {
   u8 *dst;
-  u8 *spr;
-  s16 x, y;
-  u16 l0;
-  u8 dstride, c, w, h, step, first, mode, nl, nc;
+  const u8 *spr;
+  u8 c, o, next, h, adv, mode, dstep;
 };
 
 /* A macroblock on its way: issued (its tiles and blocks asked for), then
@@ -364,8 +364,10 @@ struct pb {
   struct item it[2];   /* the macroblock being finished and the one issued */
   u32 qsc;
   u32 cur_pa, from_pa[2]; /* the pictures' physical addresses, for the DMAC */
-  u64 *tags;              /* the toSPR chain (uncached) */
+  u64 *tags;              /* the toSPR chains, one an item (UCAB) */
   u32 tags_pa;
+  u32 ybase[2], cbase[2]; /* the references' Y and chroma columns (physical) */
+  u32 ycol, ccol;         /* bytes a column */
 };
 
 /* FDEC or VDEC, looked at: they end within cycles unless the stream's
@@ -473,14 +475,36 @@ static void vectors(struct pb *p, int s, int field) {
    scratchpad (SPR_BLOCK, SPR_TILES, SPR_OUT), the two items in turn. */
 #define SPR_BLOCK(k) (0x0000u + (k) * 0x300u) /* BDEC's blocks, 768 bytes */
 #define SPR_TILES(k) (0x0600u + (k) * 0x1B00u) /* both directions' tiles: 3328 bytes at most */
-#define SPR_OUT(k) (0x3C00u + (k) * 0x180u)    /* the macroblock put together: Y, then Cb and Cr line by line */
-#define REQ_MAX 4 /* blocks a direction: Y and chroma, of each field */
+#define SPR_OUT(k) (0x3C00u + (k) * 0x1A0u)    /* the macroblock put together, as fromSPR's destination chain: a tag, Y; a tag, Cb and Cr line by line */
+#define SPR_MB(k) (SPR_OUT(k) + 16u)            /* its Y */
+#define MB_C 272u /* its chroma, bytes after Y */
 #define SPR(off) ((u8 *)(uintptr_t)(0x70000000u + (off)))
 
-/* The block of w x h at (x, y) moved by (dx, dy) half pixels, kept inside
-   the plane (width x lines). */
-static void place(struct req *q, int width, int lines, int x, int y, int dx, int dy) {
-  int hx = dx & 1, hy = dy & 1, w = q->w, h = q->h;
+/* An item's toSPR chain being written: a REF a column of a block's tile,
+   each written once the next is known (the last becomes a REFE); the
+   tiles one after the other in the scratchpad from spr */
+#define TAGS_MAX 16 /* 2 directions, 4 blocks, 2 columns */
+struct chain {
+  u64 *tag, pend;
+  u32 spr;
+  PROF(u32 n; u32 qw;)
+};
+
+static inline void emit(struct chain *ch, u32 at, u32 qwc) {
+  if (ch->pend)
+    *ch->tag = ch->pend, ch->tag += 2;
+  ch->pend = mx_dmatag(MX_TAG_REF, qwc, (mx_paddr){at}, 0);
+  PROF({ ch->n++; ch->qw += qwc; });
+}
+
+/* The block of h lines (c: chroma) at (x, y) of a field (lines first +
+   y * step of the plane) moved by (dx, dy) half pixels, kept inside the
+   plane (width x lines), from direction s: q, and its tile asked for in ch */
+static inline __attribute__((always_inline)) struct req *
+block(const struct pb *p, struct chain *ch, struct req *q, int s, int c, int x, int y, int dx, int dy,
+      int width, int lines, int first, int step, int h, u8 *dst, int dstride) {
+  const int w = c ? 8 : 16, sh = c ? 3 : 4;
+  int hx = dx & 1, hy = dy & 1;
   x += dx >> 1;
   y += dy >> 1;
   if (x < 0)
@@ -491,42 +515,18 @@ static void place(struct req *q, int width, int lines, int x, int y, int dx, int
     y = 0, hy = 0;
   if (y > lines - h - hy)
     y = lines - h, hy = 0;
-  q->x = (s16)x, q->y = (s16)y, q->mode = (u8)(hx | hy << 1);
-}
-
-/* The blocks of the macroblock at (col, row) from direction s with the
-   vectors in pmv: Y, Cb and Cr (frame prediction), or both for the top
-   and the bottom field (field prediction). Returns how many. */
-static int requests(const struct pb *p, u32 col, u32 row, int s, int field, u8 *mb, struct req *q) {
-  const struct mx_mpeg *m = p->m;
-  int x = (int)col * 16, y = (int)row * 16, W = m->mbw * 16, H = m->mbh * 16;
-  int n = 0;
-  for (int r = 0; r < (field ? 2 : 1); r++) {
-    int dx, dy, f = 0, step = 1, lines = H;
-    if (!field) {
-      int full = m->full_pel[s];
-      dx = p->pmv[0][s][0] << full, dy = p->pmv[0][s][1] << full;
-    } else {
-      dx = p->pmv[r][s][0], dy = p->pmv[r][s][1] >> 1, f = p->sel[r][s], step = 2, lines = H / 2;
-    }
-    int yy = field ? y / 2 : y, fh = field ? 8 : 16;
-    q[n] = (struct req){mb + r * 16, 0, 0, 0, 0, (u8)(field ? 32 : 16), 0, 16, (u8)fh, (u8)step, (u8)f, 0, 0, 0};
-    place(&q[n], W, lines, x, yy, dx, dy);
-    n++;
-    /* Cb and Cr: one block, their lines side by side (Cr 8 bytes on) */
-    q[n] = (struct req){mb + 256 + r * 16, 0, 0, 0, 0, (u8)(field ? 32 : 16), 1, 8, (u8)(fh / 2), (u8)step, (u8)f, 0, 0, 0};
-    place(&q[n], W / 2, lines / 2, x / 2, yy / 2, dx / 2, dy / 2);
-    n++;
-  }
-  return n;
-}
-
-/* The tile of q: its lines and columns */
-static void tile_of(struct req *q) {
-  int sh = q->c ? 3 : 4, hx = q->mode & 1, hy = q->mode >> 1;
-  int l0 = q->first + q->y * q->step, l1 = q->first + (q->y + q->h - 1 + hy) * q->step;
-  q->l0 = (u16)l0, q->nl = (u8)(l1 - l0 + 1);
-  q->nc = (u8)(((q->x + q->w - 1 + hx) >> sh) - (q->x >> sh) + 1);
+  u32 c0 = (u32)x >> sh, nc = (((u32)x + w - 1 + hx) >> sh) - c0 + 1;
+  u32 l0 = (u32)(first + y * step), nl = (u32)((h - 1 + hy) * step + 1);
+  q->dst = dst, q->spr = SPR(ch->spr);
+  q->c = (u8)c, q->o = (u8)(x & (w - 1)), q->next = (u8)(nc > 1 ? nl * 2 : 0), q->h = (u8)h;
+  q->adv = (u8)(step * 2), q->mode = (u8)(hx | hy << 1), q->dstep = (u8)(dstride / 8);
+  u32 col = c ? p->ccol : p->ycol;
+  u32 at = (c ? p->cbase[s] : p->ybase[s]) + c0 * col + l0 * 16u;
+  emit(ch, at, nl);
+  if (nc > 1)
+    emit(ch, at + col, nl);
+  ch->spr += nl * nc * 16u;
+  return q + 1;
 }
 
 /* The 8 bytes that start sh / 8 bytes into lo, the rest from hi */
@@ -541,9 +541,8 @@ static inline u64 funnel(u64 lo, u64 hi, u32 sh) { return (lo >> sh) | ((hi << 1
    time. dst: Y's line, or Cb's then Cr's, a quadword. */
 static inline __attribute__((always_inline)) void predict_mode(const struct req *q, int avg, int mode,
                                                                int c) {
-  const int hx = mode & 1, hy = mode >> 1, step = q->step;
-  const u32 mask = c ? 7 : 15;
-  u32 o = (u32)q->x & mask, next = q->nc > 1 ? (u32)q->nl * 2 : 0;
+  const int hx = mode & 1, hy = mode >> 1;
+  u32 o = q->o, next = q->next;
   /* word k of a line (0, 1 of its column, then the next column's; a last
      word read but shifted out entirely, when a line ends on a word); for
      chroma Cb's word (Cr's is the one after) */
@@ -552,11 +551,11 @@ static inline __attribute__((always_inline)) void predict_mode(const struct req 
   u32 i0 = o >> 3, s0 = (o & 7) * 8, i1 = (o + 1) >> 3, s1 = ((o + 1) & 7) * 8;
   u32 a0 = wo[i0], a1 = wo[i0 + 1], a2 = c ? 0 : wo[i0 + 2];
   u32 b0 = hx ? wo[i1] : 0, b1 = hx ? wo[i1 + 1] : 0, b2 = hx && !c ? wo[i1 + 2] : 0;
-  const u64 *src = (const u64 *)(const void *)(q->spr + (u32)(q->first + q->y * step - q->l0) * 16u);
-  const u32 adv = (u32)step * 2;
+  const u64 *src = (const u64 *)(const void *)q->spr;
+  const u32 adv = q->adv;
   u64 pa0 = 0, pa1 = 0, pb0 = 0, pb1 = 0;
   u64 *dst = (u64 *)(void *)q->dst;
-  const u32 dstep = q->dstride / 8;
+  const u32 dstep = q->dstep;
   for (int j = 0; j < q->h + hy; j++) {
     u64 v0, v1, u0 = 0, u1 = 0;
     if (!c) {
@@ -620,7 +619,14 @@ static void dma_done(int ch) {
 /* The macroblock at (col, row) into the next item: from the directions in
    p->dirs with the vectors in pmv (not intra), its tiles asked for by one
    toSPR chain of both directions, not waited for. */
+static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded);
 static struct item *issue(struct pb *p, u32 col, u32 row, int intra, int coded) {
+  PROF(u32 t0 = mx_count());
+  struct item *it = issue_(p, col, row, intra, coded);
+  PROF(mx_mpeg_prof.issue_t[p->m->type - 1] += mx_count() - t0);
+  return it;
+}
+static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded) {
   const struct mx_mpeg *m = p->m;
   u32 k = p->slot ^ 1u;
   p->slot = (u8)k;
@@ -629,41 +635,41 @@ static struct item *issue(struct pb *p, u32 col, u32 row, int intra, int coded) 
   it->col = (u16)col, it->row = (u16)row;
   if (intra)
     return it;
-  u8 *mb = SPR(SPR_OUT(k));
-  u32 at[4 * REQ_MAX], qwc[4 * REQ_MAX], nt = 0;
-  u32 spr = SPR_TILES(k);
+  u8 *mb = SPR(SPR_MB(k));
+  /* each item its own chain: the one before may still run */
+  u64 *tags = p->tags + k * TAGS_MAX * 2;
+  struct chain ch = {.tag = tags, .spr = SPR_TILES(k)};
+  int x = (int)col * 16, y = (int)row * 16, W = m->mbw * 16, H = m->mbh * 16;
   for (int s = 0; s < 2; s++) {
     if (!(p->dirs & (s ? MB_BWD : MB_FWD)))
       continue;
-    it->n[s] = (u8)requests(p, col, row, s, p->field, mb, it->q[s]);
-    /* a REF a column of each block's tile (the blocks are kept inside the
-       picture by place) */
-    for (int i = 0; i < it->n[s]; i++) {
-      struct req *q = &it->q[s][i];
-      tile_of(q);
-      q->spr = SPR(spr);
-      spr += (u32)q->nl * q->nc * 16u;
-      u32 c0 = (u32)q->x >> (q->c ? 3 : 4);
-      for (u32 j = 0; j < q->nc; j++, nt++) {
-        at[nt] = p->from_pa[s] + (q->c ? mx_vpic_c(m->mbw, m->mbh, c0 + j, q->l0)
-                                       : mx_vpic_y(m->mbw, m->mbh, c0 + j, q->l0));
-        qwc[nt] = q->nl;
+    struct req *q = it->q[s];
+    if (!p->field) {
+      int full = m->full_pel[s];
+      int dx = p->pmv[0][s][0] << full, dy = p->pmv[0][s][1] << full;
+      q = block(p, &ch, q, s, 0, x, y, dx, dy, W, H, 0, 1, 16, mb, 16);
+      /* Cb and Cr: one block, their lines side by side (Cr 8 bytes on) */
+      q = block(p, &ch, q, s, 1, x / 2, y / 2, dx / 2, dy / 2, W / 2, H / 2, 0, 1, 8, mb + MB_C, 16);
+    } else
+      for (int r = 0; r < 2; r++) {
+        int dx = p->pmv[r][s][0], dy = p->pmv[r][s][1] >> 1, f = p->sel[r][s];
+        q = block(p, &ch, q, s, 0, x, y / 2, dx, dy, W, H / 2, f, 2, 8, mb + r * 16, 32);
+        q = block(p, &ch, q, s, 1, x / 2, y / 4, dx / 2, dy / 2, W / 2, H / 4, f, 2, 4, mb + MB_C + r * 16,
+                  32);
       }
-    }
+    it->n[s] = (u8)(q - it->q[s]);
     it->dirs |= (u8)(1 << s);
   }
   if (!it->dirs)
     return it;
-  /* the chain (the one before is done with it): a REF a column of a
-     block's tile, the last a REFE; uncached memory, written, never read */
+  /* the last REF a REFE (UCAB: written, never read) */
+  *ch.tag = (ch.pend & ~(7ull << 28)) | (u64)MX_TAG_REFE << 28;
+  PROF(u32 ty = m->type - 1; mx_mpeg_prof.predicted[ty]++;
+       mx_mpeg_prof.refs[ty] += ch.n; mx_mpeg_prof.ref_qw[ty] += ch.qw);
   dma_done(MX_CH_TOSPR);
-  for (u32 i = 0; i < nt; i++) {
-    p->tags[i * 2] = mx_dmatag(i + 1 < nt ? MX_TAG_REF : MX_TAG_REFE, qwc[i], (mx_paddr){at[i]}, 0);
-    p->tags[i * 2 + 1] = 0;
-  }
   MX_DMA_REG(MX_CH_TOSPR, SADR) = SPR_TILES(k);
   MX_DMA_REG(MX_CH_TOSPR, QWC) = 0;
-  MX_DMA_REG(MX_CH_TOSPR, TADR) = p->tags_pa;
+  MX_DMA_REG(MX_CH_TOSPR, TADR) = p->tags_pa + k * TAGS_MAX * 16u;
   mx_sync();
   MX_DMA_REG(MX_CH_TOSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
   p->fetching = (u8)k;
@@ -700,10 +706,12 @@ static void finish(struct pb *p, u32 k) {
   }
   if (it->coded) {
     PROF(u32 t2 = mx_count());
-    blocks(SPR(SPR_BLOCK(k)), SPR(SPR_OUT(k)), it->intra);
+    blocks(SPR(SPR_BLOCK(k)), SPR(SPR_MB(k)), it->intra);
     PROF(mx_mpeg_prof.add[ty] += mx_count() - t2);
   }
+  PROF(u32 t3 = mx_count());
   put_mb(p, it->col, it->row, k);
+  PROF(mx_mpeg_prof.put_t[ty] += mx_count() - t3);
 }
 
 typedef s16 s16x8 __attribute__((vector_size(16)));
@@ -722,8 +730,9 @@ static void blocks(const void *block, void *mb, int intra) {
   for (u32 i = 0; i < 24; i++) {
     /* Y's line i, or chroma line i - 16: Cb's and Cr's */
     s16x8 lo = i < 16 ? b[i * 2] : b[16 + i], hi = i < 16 ? b[i * 2 + 1] : b[24 + i];
+    u32 j = i < 16 ? i : i + 1; /* chroma after its tag */
     if (!intra) {
-      u8x16 px = d[i];
+      u8x16 px = d[j];
       lo += (s16x8)__builtin_shufflevector(px, zero, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
       hi += (s16x8)__builtin_shufflevector(px, zero, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30,
                                            15, 31);
@@ -733,26 +742,24 @@ static void blocks(const void *block, void *mb, int intra) {
     s16x8 ml = lo > max, mh = hi > max;
     lo = (lo & ~ml) | (max & ml);
     hi = (hi & ~mh) | (max & mh);
-    d[i] = __builtin_shufflevector((u8x16)lo, (u8x16)hi, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26,
+    d[j] = __builtin_shufflevector((u8x16)lo, (u8x16)hi, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26,
                                    28, 30);
   }
 }
 
-static void put(u32 to, u32 spr, u32 qwc) {
-  dma_done(MX_CH_FROMSPR);
-  MX_DMA_REG(MX_CH_FROMSPR, MADR) = to;
-  MX_DMA_REG(MX_CH_FROMSPR, SADR) = spr;
-  MX_DMA_REG(MX_CH_FROMSPR, QWC) = qwc;
-  mx_sync();
-  MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_NORMAL | MX_CHCR_STR;
-}
-
-/* Item k's macroblock to its place in the picture (fromSPR): Y, then the
-   chroma */
+/* Item k's macroblock to its place in the picture: Y and the chroma by one
+   fromSPR destination chain, the tags in front of them */
 static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
   const struct mx_mpeg *m = p->m;
-  put(p->cur_pa + mx_vpic_y(m->mbw, m->mbh, col, row * 16), SPR_OUT(k), 16);
-  put(p->cur_pa + mx_vpic_c(m->mbw, m->mbh, col, row * 8), SPR_OUT(k) + 256, 8);
+  u64 *t = (u64 *)(void *)SPR(SPR_OUT(k));
+  t[0] = mx_dmatag(MX_TAG_CNT, 16, (mx_paddr){p->cur_pa + mx_vpic_y(m->mbw, m->mbh, col, row * 16)}, 0);
+  t[MB_C / 8] = /* after Y: in front of the chroma */
+      mx_dmatag(MX_TAG_END, 8, (mx_paddr){p->cur_pa + mx_vpic_c(m->mbw, m->mbh, col, row * 8)}, 0);
+  dma_done(MX_CH_FROMSPR);
+  MX_DMA_REG(MX_CH_FROMSPR, SADR) = SPR_OUT(k);
+  MX_DMA_REG(MX_CH_FROMSPR, QWC) = 0;
+  mx_sync();
+  MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
 }
 
 /* The slices of a picture, macroblock by macroblock. Returns MX_MPEG_MORE,
@@ -766,8 +773,13 @@ static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur)
   p.cur_pa = m->frames_pa + cur * fbytes;
   p.from_pa[0] = m->frames_pa + (m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]) * fbytes;
   p.from_pa[1] = m->frames_pa + m->ref[1] * fbytes;
-  p.tags = MX_UNCACHED((u64 *)(void *)(m->frames + MX_MPEG_FRAMES * fbytes));
+  p.tags = MX_UCAB((u64 *)(void *)(m->frames + MX_MPEG_FRAMES * fbytes));
   p.tags_pa = m->frames_pa + MX_MPEG_FRAMES * fbytes;
+  for (u32 i = 0; i < 2 * TAGS_MAX; i++)
+    p.tags[i * 2 + 1] = 0; /* the tags' upper halves, never written again */
+  for (int s = 0; s < 2; s++)
+    p.ybase[s] = p.from_pa[s], p.cbase[s] = p.from_pa[s] + mx_vpic_c(m->mbw, m->mbh, 0, 0);
+  p.ycol = mx_vpic_y(m->mbw, m->mbh, 1, 0), p.ccol = mx_vpic_c(m->mbw, m->mbh, 1, 0) - mx_vpic_c(m->mbw, m->mbh, 0, 0);
   u32 n = p.d.endq - p.d.q0;
   if (n > FEED_MAX)
     n = FEED_MAX;

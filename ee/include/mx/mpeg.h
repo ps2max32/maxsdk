@@ -119,7 +119,7 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
 #define MX_MPEG_FRAMES 4u
 #define MX_MPEG_NO_FRAME 0xFFu
 #define MX_MPEG_REF_BYTES(mbw, mbh) \
-  (MX_MPEG_FRAMES * (mbw) * (mbh) * 384u + 256u) /* and the prediction's DMA chain */
+  (MX_MPEG_FRAMES * (mbw) * (mbh) * 384u + 512u) /* and the prediction's DMA chains */
 void mx_mpeg_refs(struct mx_mpeg *m, void *frames);
 /* With mx_mpeg_refs: the frame (<mx/vpic.h>) of the picture given out
    last; 0 before the first. */
@@ -166,6 +166,10 @@ struct mx_mpeg_prof {
   u32 modes[3][4]; /* blocks predicted by half-pixel mode */
   u64 csc[3];     /* the picture shown, converted (it is the one before for I/P) */
   u32 mbs[3], skipped[3], intra[3], coded[3], bidir[3], field[3], nocoef[3];
+  u32 predicted[3]; /* macroblocks with a prediction (passed over ones too) */
+  u32 refs[3];      /* the references' DMA pieces (a REF a column of a block's tile) */
+  u64 ref_qw[3];    /* and their quadwords */
+  u64 issue_t[3], put_t[3]; /* in the prediction: the requests, tiles and chain; the puts */
 };
 extern struct mx_mpeg_prof mx_mpeg_prof;
 #endif
