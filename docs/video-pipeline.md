@@ -1,0 +1,133 @@
+# Video decoding as a pipeline over the units (design, 2026-12-05)
+
+The decoder of `video-plan.md` (V1-V6) is MPEG-1/2 code that runs on the EE and the IPU, one
+step after the other. The goal: more codecs later (MPEG-4 part 2 / H.263, perhaps more),
+built from blocks that do not know the codec, each on the unit it suits, the units working at
+the same time. MPEG-2 at 1920 x 1080 with P and B pictures at 24 a second is the first case
+(V6: 90 ms a picture on the EE and the IPU, 41.7 ms there).
+
+## What each unit is good at (measured)
+
+| Unit | Good at | Not good at | Source |
+|---|---|---|---|
+| EE (MMI) | bytes: unaligned loads (`ldl`/`ldr`), funnel shifts, 8-16 pixels a step; branches; the bit stream | long arithmetic on many pixels: the prediction of a 1080 B picture takes 31 ms | V6 |
+| IPU | MPEG-1/2 VLC + IDCT (BDEC 1.2 us a macroblock), CSC of RAW8 macroblocks with dither to RGB16 (19 ms a 1080 picture) | anything that is not MPEG-1/2; one command at a time (CSC and BDEC share it and its input FIFO) | `ipu.md` |
+| VU1 | float SIMD on aligned quadwords (but 4 float lanes lose to the EE's 16 byte lanes for pixel work: the CSC needs about 84 upper ops a 16 pixels, 37 ms a 1080 picture at best); reads its input through the VIF, which widens bytes for free (UNPACK V4-8U, 2.1 cycles a quadword); writes to the GS itself (XGKICK) | bytes out (no packing; results back to memory only by toSPR DMA while it is stopped, 3.1 cycles/qw); unaligned vectors | `vu1.md`, `vif.md` |
+| VU0 | as VU1, 4 KiB of data | getting results out: 8 cycles/qw through COP2, not while it runs | `vu0.md` |
+| GS | format changes for free when it draws: a CT32 texture drawn into the CT16 frame buffer with dither (DTHE); per-pixel tables (T8 + CLUT) and add / subtract with clamping: the colour conversion in 27.6 ms a 1080 picture | memory: a 1920 x 1088 CT16 picture takes 510 of its 512 pages | `video-plan.md`, `gif-gs.md` |
+| DMA | moving whole quadwords: references into the scratchpad, macroblocks out | anything not aligned to 16 bytes | V6 |
+
+Two lessons from V6 for the design: measure a block on its unit before building on it (the
+prediction was thought memory-bound and was not), and the EE loses what it gains when it waits
+less but shares the scratchpad and the bus (the pipelined prediction, 91.6 -> 90.5 ms).
+
+## Common formats (what the blocks pass on)
+
+- **Macroblock** (RAW8): 384 bytes, Y 16 x 16, Cb 8 x 8, Cr 8 x 8, 4:2:0, as the IPU writes
+  and reads it. Pictures are arrays of macroblocks in raster order (`mx_mpeg_refs`' frames).
+- **Residual**: 384 signed 16-bit samples in the same order (the IPU's RAW16 from BDEC).
+- **Macroblock command**: position, intra or not, coded or not, for each direction the
+  reference picture, the vector and the filter (half pixel bilinear for MPEG-1/2 and H.263;
+  quarter pixel for MPEG-4 ASP later), field or frame. Written by the codec's parser, read by
+  the blocks below.
+- **Picture**: a set of macroblocks plus its display time; references stay in main memory.
+
+## Blocks
+
+| Block | In | Out | Units it can run on |
+|---|---|---|---|
+| parse (per codec) | bit stream | commands, residual sources | EE (with the IPU's VDEC/FDEC for MPEG-1/2) |
+| residual | coefficients or the IPU's bit stream | residual | IPU BDEC (MPEG-1/2); VU0 or VU1 IDCT (others, as SMS did on VU0) |
+| predict + reconstruct | commands, references, residual | macroblock | EE (MMI) for pictures that are references; VU1 for pictures that are only shown |
+| store | macroblock | picture in memory | DMA (fromSPR) |
+| show | macroblock(s) | pixels on the screen | **GS** (below): RAW8 as T8 textures, CLUTs and blending into a CT32 strip, a dithered sprite into the CT16 frame buffer; or IPU CSC -> RGB16 -> PATH3 (costs the IPU 19 ms a picture) |
+
+## The show block on the GS (measured 2026-12-05, `probe/p42_gscsc.c`)
+
+The CSC as drawing, a strip of 4 macroblocks (64 x 16) at a time:
+
+1. upload: each macroblock's Y (16 x 16) and Cb, Cr (8 x 8) as T8 pieces of one texture
+2. chroma, at 8 x 8 a macroblock into two CT32 buffers: `pos` = the sum of the chroma terms
+   where it adds, `neg` where it subtracts, each clamped at 0. With CLUTs Cb+, Cb-, Cr+, Cr-
+   (a term's positive or negative part per colour): `pos = Cb+ + Cr+ - Cb- - Cr-`, `neg` the
+   other way round, the adds first (COLCLAMP: the clamps at 0 are the clamp of the sum)
+3. the strip (CT32): Y through its CLUT (1.164 (Y - 16)), then `- neg`, `+ pos` at twice the
+   size, point sampled. In each colour one of `pos` / `neg` is 0, so the GS's clamps give
+   the clamp of the whole sum
+4. a sprite of the strip into the CT16 frame buffer with DTHE (only here: DTHE dithers CT32
+   passes too)
+
+Result against the IPU's CSC: largest difference 1 (the CLUT terms are rounded one by one),
+mean 0.18, for Y 16-235 and Cb/Cr 16-240; up to 24 off where Y is outside 16-235 (the Y
+CLUT clamps before the chroma is added; two more full-size passes would fix that, about
++5 ms). The dithered CT16 is within 1 of the IPU's RGB16. **27.6 ms of GS time a 1920 x 1088
+picture** (upload 12.0, passes 14.6, copy 2.6) in the 2 GS pages the 1080 picture leaves; strips
+of 8 are not faster (28.7 ms). The EE only starts a chain: the chain of a picture is the same
+for every picture in the same frame buffer (references to its macroblocks), built once.
+
+Against the other units: the IPU's CSC takes 19.3 ms of the IPU, which MPEG-2 needs for
+BDEC, plus 6.7 ms to send the RGB16 picture; VU1 needs about 37 ms. The GS is otherwise idle
+while a movie plays. **Decided (2026-12-05): the show block is the GS's**; the IPU keeps only VLC + IDCT, VU1
+stays free (prediction of B pictures, IDCT of other codecs).
+
+In maxsdk as `<mx/mbshow.h>` (`ee/src/ipu/mbshow.c`, test `tests/ps2/mbshow.c`): one chain
+built for a picture size and buffer, pointed at other macroblocks by rewriting its REF tags
+(`mx_mbshow_source`). `<mx/movie.h>` shows streams with P and B pictures with it: the decoder
+keeps four frames (two references, the one the GS shows, the one being decoded), gives a
+picture out without converting it (`mx_mpeg_shown`), and the movie points its chains at it.
+The GS's show then runs beside the next picture's decoding. 1080p24 P/B (Big Buck Bunny,
+20 Mbit/s) on the PS2: decoding 64 ms a picture alone (91 ms with the IPU's CSC), 65.6 ms
+with the GS showing beside it; the show is hidden. 640 x 384 P/B: 7.2 ms a picture (about 12).
+
+Room left in it: the upload goes at 260 MB/s (24 480 small IMAGE packets a picture; whole
+pictures go at 620 MB/s): frames stored as planes per strip would need 3 packets a strip, not
+12. The passes are the GS's textured fill (about 0.3 cycles a pixel, 6 full-size passes).
+
+## The MPEG-2 1080p24 mapping
+
+- **I pictures**: as now, IDEC on the IPU (23.6 ms), shown through the IPU's RGB16; or BDEC
+  into RAW8 and shown by the GS like the others (IDEC's CSC is then not needed).
+- **P pictures** (references): EE parses (IPU VDEC/BDEC) and predicts into the scratchpad,
+  DMA stores; shown later by the show block.
+- **B pictures** (two of three, never references): the EE parses and drives BDEC only, and
+  builds a VIF chain per macroblock: the reference macroblocks by REF tags (UNPACK V4-8U),
+  BDEC's residual from the scratchpad (UNPACK V4-16), the command. VU1 predicts and adds
+  (RAW8 out, to the GS's show block). The EE's B work drops from about 75 ms to the parsing
+  (15 ms) plus the chains.
+- **Every picture is shown by the GS** (27.6 ms, beside the others).
+- The unaligned reference: the VIF starts an UNPACK on any 4-byte word (extra words unpacked
+  into a slot that is not used), the last 0-3 pixels VU1 moves with MR32 and field masks.
+
+Reckoned (to be measured block by block): VU1 per B macroblock without the CSC fewer cycles
+than the 700-900 first reckoned with it; the CSC alone was found to need 37 ms a picture on
+VU1, so it went to the GS.
+
+## The pipeline
+
+Stages joined by rings of commands, each stage a `mx_sched` task that polls its unit and
+starts the next batch (a row of macroblocks): parse -> (residual) -> build -> show. A stage
+never waits for another unless its ring is full or empty. The same rings serve another codec:
+only the parser and the residual block change.
+
+## Steps
+
+1. **Show** (the block every codec needs): on the GS, measured (above): 27.6 ms a 1080
+   picture, within 1 of the IPU. VU1 was the plan (hand VSM), but its lower bound is 37 ms.
+   In `<mx/movie.h>` for P and B pictures (done, above); the upload in fewer packets is left
+   for when the GS's time counts (it is hidden behind the decoding now).
+2. **Unaligned reference into VU1** by the VIF (4-byte start, MR32 for the rest); measured.
+3. **Predict + reconstruct on VU1** (half pixel, both directions, the residual), against the
+   EE's results bit for bit.
+4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
+5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
+
+## Found on the way
+
+- HLSL compute: a loop inside a loop (also `[unroll]`) after `GetDimensions` breaks clang's
+  front end ("Loop intrinsic cannot be preceded by a convergent operation"); one loop with the
+  inner bodies written out compiles. For the LLVM worktree to fix.
+- GS: DTHE dithers CT32 passes too; a sprite in context 2 right after context 1 drawing lost
+  pixels at its start; a 48 wide sprite with 48 texels stepped one texel short (PCSX2 draws it
+  right); T8 blocks lie in a page as CT32's (`gif-gs.md`).
+- The compiled CSC loop is 172 VU cycles for 16 pixels, most of it empty slots and the index
+  arithmetic done through floats (j >> 4 by ITOF/MUL/FTOI).

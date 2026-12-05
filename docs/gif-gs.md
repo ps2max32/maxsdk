@@ -200,3 +200,21 @@ big sprite reaches 42 %. Z and alpha cost nothing at these rates.
 | `mx_vcache_tex`, 12 pages, 48 keys, 640 lookups (≈ 70 % misses) | hit ≈ 1 750 cycles; miss: COST 45 393 avg / 148 457 max (187 hits), AUTO 28 162 / 108 443 (179 hits, 40 frames went to ring order), RING 12 906 / 40 057 (154 hits) | STREAM | `tests/ps2/vcache.c` (PS2) | 2026-11-02 |
 | the same, after the next-use policy (AUTO is COST), small pieces placed together, one-pass window search | hit ≈ 870 cycles; miss: COST/AUTO 26 963 avg / 73 228 max (150 hits), RING 12 464 / 57 532 (172 hits) | STREAM | `tests/ps2/vcache.c` (PCSX2; PS2 to do) | 2026-11-03 |
 | 20 one-page textures each frame through 16 pages, hits in a frame | COST 15, AUTO 12, RING 0 | STREAM, host model | `tests/host/test_vcache.c` | 2026-11-02 |
+
+## Colour conversion on the GS (PS2 SCPH-90006, 2026-12-05, `probe/p42_gscsc.c`)
+
+RAW8 macroblocks (the IPU's CSC input) to RGB with T8 textures, CLUTs and add/subtract blending
+(design: `video-pipeline.md`, "The show block on the GS").
+
+| Fact | Value | Conditions |
+|---|---|---|
+| Against the IPU's CSC (RGB32) | largest difference 1, mean 0.18 (CLUT terms rounded one by one) | Y 16–235, Cb/Cr 16–240; random and gradients |
+| … Y below 16 or above 235 | up to 24 off (the Y CLUT clamps 1.164 (Y − 16) to 0–255; the IPU adds the chroma first) | 0–255 random |
+| Dithered CT16 copy against the IPU's RGB16 with dither | largest 1 (5 bits), mean 0.09 | legal range |
+| 1920 × 1088 (8160 macroblocks), strips of 4 | **27.6 ms**: upload 12.0, passes 14.6, CT16 copy 2.6 (upload + passes 24.9) | 2 GS pages (all a 1920 × 1088 CT16 picture leaves) |
+| Strips of 8 | 28.7 ms (passes 13.5, copy 4.3) | 4 pages |
+| Upload of T8 pieces (16 × 16 and two 8 × 8 a macroblock, 3.1 MB) | 260 MB/s (12 ms): the transfer set-up of 24 480 small IMAGE packets; whole pictures go at 620 MB/s | PATH3 |
+| **DTHE dithers CT32 too** | DIMX is added to each colour in every pass (8 bits, nothing dropped): CT32 passes need DTHE 0 | |
+| **A context 2 sprite after context 1 drawing lost pixels at its start** | the copy (only primitive in context 2, FRAME_2 the CT16 buffer) left some pixels in rows 0–1 of a strip as they were, in about half the strips; TEXFLUSH, TEX0_2 again or other work in between did not help. The same copy in context 1 (FRAME_1 and SCISSOR_1 written for it) is right everywhere | the passes in context 1 just before |
+| **A sprite with a texel a pixel, 48 wide, stepped one texel short** | the copy of a strip of 3 macroblocks (XY and UV both 48 wide, FST, point sampled) put texel 0 into the first two pixels and the rest one to the right; widths 64 were right. PCSX2 draws it right. `<mx/mbshow.h>` draws the whole 64 wide strip and lets the scissor cut it | tests/ps2/mbshow.c, SCPH-90006 |
+| **T8 blocks lie in a page as CT32's** | a 32 × 48 T8 picture in a 128 wide T8 buffer takes blocks 0–3 and 8–9 (blocks are 16 × 16, GS manual 8.3.3): a CLUT at block 8 is overwritten by it | |
