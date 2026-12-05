@@ -6,6 +6,7 @@
 #include <mx/gif.h>
 #include <mx/mpeg.h>
 #include <mx/string.h>
+#include <mx/vpic.h>
 
 #ifdef MX_MPEG_PROF
 struct mx_mpeg_prof mx_mpeg_prof;
@@ -259,10 +260,10 @@ void mx_mpeg_refs(struct mx_mpeg *m, void *frames) {
   m->nrefs = m->held = 0;
 }
 
-/* A picture is kept as its macroblocks, each 384 bytes as the IPU's RAW8: Y
-   (16 lines of 16), Cb, Cr (8 lines of 8 each). CSC takes it as it lies, and
-   a prediction reads fewer cache lines than from planes. */
-static u8 *frame(const struct mx_mpeg *m, u32 f) { return m->frames + f * (u32)m->mbw * m->mbh * 384u; }
+/* A picture is kept in columns (<mx/vpic.h>): a block a prediction reads is
+   one DMA piece a column for Y and one for Cb and Cr, and VU1 and the GS
+   take it the same way. */
+static u8 *frame(const struct mx_mpeg *m, u32 f) { return m->frames + f * MX_VPIC_BYTES(m->mbw, m->mbh); }
 
 /* Eight pixels at a time in a 64-bit register: the EE's are that wide */
 /* (a + b + 1) >> 1 of each byte */
@@ -276,15 +277,34 @@ static inline u64 avg4(u64 a, u64 b, u64 c, u64 d) {
   return h + ((l >> 2) & lo);
 }
 
-void mx_mpeg_convert(const struct mx_mpeg *m, const void *mbs, void *out) {
+/* CSC takes macroblocks as the IPU's RAW8 (Y 16 x 16, Cb 8 x 8, Cr 8 x 8):
+   gathered from the columns on the EE, a batch at a time */
+#define CONV_MBS 32u
+static u8 conv[CONV_MBS * 384] MX_ALIGNED(64) MX_IRQ_BSS;
+
+void mx_mpeg_convert(const struct mx_mpeg *m, const void *pic, void *out) {
   u32 mbq = m->flags & MX_IPU_RGB16 ? MX_IPU_MB_RGB16 : MX_IPU_MB_RGB32;
-  u32 n_mbs = (u32)m->mbw * m->mbh, max = m->flags & MX_IPU_RGB16 ? 2047 : 1023;
-  const u8 *src = mbs;
-  for (u32 i = 0; i < n_mbs; i += max) {
-    u32 n = n_mbs - i < max ? n_mbs - i : max;
-    mx_ipu_csc(src + i * 384u, n, m->flags, (u8 *)out + i * mbq * 16);
+  u32 n_mbs = (u32)m->mbw * m->mbh;
+  const u8 *src = pic;
+  mx_dcache_invalidate(pic, MX_VPIC_BYTES(m->mbw, m->mbh)); /* the DMAC wrote it */
+  for (u32 i = 0; i < n_mbs; i += CONV_MBS) {
+    u32 n = n_mbs - i < CONV_MBS ? n_mbs - i : CONV_MBS;
+    u8 *d = conv;
+    for (u32 k = 0; k < n; k++, d += 384) {
+      u32 col = (i + k) % m->mbw, row = (i + k) / m->mbw;
+      const u64 *y = (const u64 *)(const void *)(src + mx_vpic_y(m->mbw, m->mbh, col, row * 16));
+      const u64 *c = (const u64 *)(const void *)(src + mx_vpic_c(m->mbw, m->mbh, col, row * 8));
+      u64 *dy = (u64 *)(void *)d;
+      for (u32 j = 0; j < 32; j++)
+        dy[j] = y[j];
+      for (u32 j = 0; j < 8; j++)
+        dy[32 + j] = c[2 * j], dy[40 + j] = c[2 * j + 1];
+    }
+    mx_dcache_writeback(conv, n * 384);
+    mx_ipu_csc(conv, n, m->flags, (u8 *)out + i * mbq * 16); /* done with conv when it returns */
   }
   mx_ipu_input_end();
+  mx_dcache_invalidate(pic, MX_VPIC_BYTES(m->mbw, m->mbh)); /* nothing of it stays in the cache */
 }
 
 const void *mx_mpeg_shown(const struct mx_mpeg *m) {
@@ -308,20 +328,17 @@ int mx_mpeg_flush(struct mx_mpeg *m, void *out) {
 
 enum { MB_INTRA = 1, MB_PATTERN = 2, MB_BWD = 4, MB_FWD = 8, MB_QUANT = 16 };
 
-/* A block to predict: w x h pixels of plane c (0 Y, 1 Cb, 2 Cr) to dst, from
-   (x, y) of the reference's plane (of its field: lines first + y * step),
-   mode: half a pixel to the right (1), down (2), both (3). */
+/* A block to predict: w x h pixels of Y (c 0) or of Cb and Cr together
+   (c 1) to dst, from (x, y) of the reference's plane (of its field: lines
+   first + y * step), mode: half a pixel to the right (1), down (2), both
+   (3). Its tile: the lines l0 .. l0 + nl - 1 of the columns it touches
+   (one, or two: the second nl quadwords on), fetched to spr. */
 struct req {
   u8 *dst;
-  s16 x, y;
-  u8 dstride, c, w, h, step, first, mode;
-};
-
-/* The reference macroblocks a set of blocks reads: rows r0 .. r1, columns
-   c0 .. c1 */
-struct tile {
   u8 *spr;
-  int r0, c0, nr, nc;
+  s16 x, y;
+  u16 l0;
+  u8 dstride, c, w, h, step, first, mode, nl, nc;
 };
 
 /* A macroblock on its way: issued (its tiles and blocks asked for), then
@@ -331,7 +348,6 @@ struct item {
   u16 col, row;
   u8 n[2];          /* blocks of each direction */
   struct req q[2][4];
-  struct tile t[2];
 };
 
 struct pb {
@@ -443,9 +459,9 @@ static void vectors(struct pb *p, int s, int field) {
 }
 
 /* ---- the prediction in the scratchpad ------------------------------------------
-   A picture is never in the EE's cache. The reference macroblocks that a
-   macroblock's prediction reads come by DMA (toSPR: a chain, one REF a row
-   of them) into a tile in the scratchpad; the macroblock is put together in
+   A picture is never in the EE's cache. The reference lines that a block's
+   prediction reads come by DMA (toSPR: a chain, one REF a column) into a
+   tile in the scratchpad; the macroblock is put together in
    the scratchpad (the prediction, then BDEC's blocks added) and goes to its
    picture by DMA (fromSPR). Read through the cache, a prediction missed
    about 24 cache lines a direction (docs/video-plan.md, V6).
@@ -456,9 +472,9 @@ static void vectors(struct pb *p, int s, int field) {
    IPU work on the new one. Everything of an item is twice in the
    scratchpad (SPR_BLOCK, SPR_TILES, SPR_OUT), the two items in turn. */
 #define SPR_BLOCK(k) (0x0000u + (k) * 0x300u) /* BDEC's blocks, 768 bytes */
-#define SPR_TILES(k) (0x0600u + (k) * 0x1B00u) /* both directions' tiles, up to 2 x 3 x 3 macroblocks */
-#define SPR_OUT(k) (0x3C00u + (k) * 0x180u)    /* the macroblock put together */
-#define TILE_MAX 3
+#define SPR_TILES(k) (0x0600u + (k) * 0x1B00u) /* both directions' tiles: 3328 bytes at most */
+#define SPR_OUT(k) (0x3C00u + (k) * 0x180u)    /* the macroblock put together: Y, then Cb and Cr line by line */
+#define REQ_MAX 4 /* blocks a direction: Y and chroma, of each field */
 #define SPR(off) ((u8 *)(uintptr_t)(0x70000000u + (off)))
 
 /* The block of w x h at (x, y) moved by (dx, dy) half pixels, kept inside
@@ -494,56 +510,50 @@ static int requests(const struct pb *p, u32 col, u32 row, int s, int field, u8 *
       dx = p->pmv[r][s][0], dy = p->pmv[r][s][1] >> 1, f = p->sel[r][s], step = 2, lines = H / 2;
     }
     int yy = field ? y / 2 : y, fh = field ? 8 : 16;
-    q[n] = (struct req){mb + r * 16, 0, 0, (u8)(field ? 32 : 16), 0, 16, (u8)fh, (u8)step, (u8)f, 0};
+    q[n] = (struct req){mb + r * 16, 0, 0, 0, 0, (u8)(field ? 32 : 16), 0, 16, (u8)fh, (u8)step, (u8)f, 0, 0, 0};
     place(&q[n], W, lines, x, yy, dx, dy);
     n++;
-    /* Cb and Cr: one block, Cr 64 bytes after Cb */
-    q[n] = (struct req){mb + 256 + r * 8, 0, 0, (u8)(field ? 16 : 8), 1, 8, (u8)(fh / 2), (u8)step, (u8)f, 0};
+    /* Cb and Cr: one block, their lines side by side (Cr 8 bytes on) */
+    q[n] = (struct req){mb + 256 + r * 16, 0, 0, 0, 0, (u8)(field ? 32 : 16), 1, 8, (u8)(fh / 2), (u8)step, (u8)f, 0, 0, 0};
     place(&q[n], W / 2, lines / 2, x / 2, yy / 2, dx / 2, dy / 2);
     n++;
   }
   return n;
 }
 
-static void tile_of(const struct req *q, int n, struct tile *t) {
-  int r0 = 1 << 20, r1 = -1, c0 = 1 << 20, c1 = -1;
-  for (int i = 0; i < n; i++) {
-    int sh = q[i].c ? 3 : 4, hx = q[i].mode & 1, hy = q[i].mode >> 1;
-    int l0 = q[i].first + q[i].y * q[i].step, l1 = q[i].first + (q[i].y + q[i].h - 1 + hy) * q[i].step;
-    int a = l0 >> sh, b = l1 >> sh, ca = q[i].x >> sh, cb = (q[i].x + q[i].w - 1 + hx) >> sh;
-    r0 = a < r0 ? a : r0, r1 = b > r1 ? b : r1, c0 = ca < c0 ? ca : c0, c1 = cb > c1 ? cb : c1;
-  }
-  t->r0 = r0, t->c0 = c0, t->nr = r1 - r0 + 1, t->nc = c1 - c0 + 1;
+/* The tile of q: its lines and columns */
+static void tile_of(struct req *q) {
+  int sh = q->c ? 3 : 4, hx = q->mode & 1, hy = q->mode >> 1;
+  int l0 = q->first + q->y * q->step, l1 = q->first + (q->y + q->h - 1 + hy) * q->step;
+  q->l0 = (u16)l0, q->nl = (u8)(l1 - l0 + 1);
+  q->nc = (u8)(((q->x + q->w - 1 + hx) >> sh) - (q->x >> sh) + 1);
 }
 
 /* The 8 bytes that start sh / 8 bytes into lo, the rest from hi */
 static inline u64 funnel(u64 lo, u64 hi, u32 sh) { return (lo >> sh) | ((hi << 1) << (63 - sh)); }
 
 /* A block for one half-pixel mode and plane (constants where it is
-   inlined): Y (16 pixels a line), or Cb and Cr together (8 each, at the
-   same place: q is Cb's, Cr is 64 bytes on in the tile and in dst). A line
-   of the reference in the tile is its macroblock's line and the next
-   macroblock's; the block's pixels are funnel-shifted out of aligned words,
-   the same words and shifts on every line, the means taken in 64-bit
-   registers, eight pixels at a time. */
-static inline __attribute__((always_inline)) void predict_mode(const struct tile *t, const struct req *q,
-                                                               int avg, int mode, int c) {
+   inlined): Y (16 pixels a line), or Cb and Cr together (8 each: a line of
+   the tile is Cb's 8 bytes and Cr's). A line of the reference is its
+   column's line and the next column's (nl quadwords on); the block's
+   pixels are funnel-shifted out of aligned words, the same words and shifts
+   on every line, the means taken in 64-bit registers, eight pixels at a
+   time. dst: Y's line, or Cb's then Cr's, a quadword. */
+static inline __attribute__((always_inline)) void predict_mode(const struct req *q, int avg, int mode,
+                                                               int c) {
   const int hx = mode & 1, hy = mode >> 1, step = q->step;
-  const u32 sh_mb = c ? 3 : 4, mask = c ? 7 : 15, lsz = c ? 8 : 16;
-  int col = (q->x >> sh_mb) - t->c0;
-  u32 o = (u32)q->x & mask, next = col + 1 < t->nc ? 48 : 0;
-  /* word k of a line (0, 1 in its macroblock, then the next one's; a last
-     word read but shifted out entirely, when a line ends on a word) */
+  const u32 mask = c ? 7 : 15;
+  u32 o = (u32)q->x & mask, next = q->nc > 1 ? (u32)q->nl * 2 : 0;
+  /* word k of a line (0, 1 of its column, then the next column's; a last
+     word read but shifted out entirely, when a line ends on a word); for
+     chroma Cb's word (Cr's is the one after) */
   u32 wy[5] = {0, 1, next, next + 1, next + 1}, wc[3] = {0, next, next};
   const u32 *wo = c ? wc : wy;
   u32 i0 = o >> 3, s0 = (o & 7) * 8, i1 = (o + 1) >> 3, s1 = ((o + 1) & 7) * 8;
   u32 a0 = wo[i0], a1 = wo[i0 + 1], a2 = c ? 0 : wo[i0 + 2];
   u32 b0 = hx ? wo[i1] : 0, b1 = hx ? wo[i1 + 1] : 0, b2 = hx && !c ? wo[i1 + 2] : 0;
-  u32 rowstride = (u32)t->nc * 384;
-  u32 line = (u32)(q->first + q->y * step);
-  const u64 *src = (const u64 *)(const void *)(t->spr + ((int)(line >> sh_mb) - t->r0) * (int)rowstride +
-                                               col * 384 + (c ? 256 : 0) + (line & mask) * lsz);
-  const u32 adv = (u32)step * lsz / 8, down = (rowstride - (mask + 1) * lsz) / 8;
+  const u64 *src = (const u64 *)(const void *)(q->spr + (u32)(q->first + q->y * step - q->l0) * 16u);
+  const u32 adv = (u32)step * 2;
   u64 pa0 = 0, pa1 = 0, pb0 = 0, pb1 = 0;
   u64 *dst = (u64 *)(void *)q->dst;
   const u32 dstep = q->dstride / 8;
@@ -556,16 +566,12 @@ static inline __attribute__((always_inline)) void predict_mode(const struct tile
         u64 y1 = src[b1];
         u0 = funnel(src[b0], y1, s1), u1 = funnel(y1, src[b2], s1);
       }
-    } else { /* Cb, then Cr 8 words on */
-      v0 = funnel(src[a0], src[a1], s0), v1 = funnel(src[a0 + 8], src[a1 + 8], s0);
+    } else { /* Cb, then Cr a word on */
+      v0 = funnel(src[a0], src[a1], s0), v1 = funnel(src[a0 + 1], src[a1 + 1], s0);
       if (hx)
-        u0 = funnel(src[b0], src[b1], s1), u1 = funnel(src[b0 + 8], src[b1 + 8], s1);
+        u0 = funnel(src[b0], src[b1], s1), u1 = funnel(src[b0 + 1], src[b1 + 1], s1);
     }
-    /* the next line: on in the macroblock, or into the one below */
-    line += (u32)step;
     src += adv;
-    if ((line & mask) < (u32)step)
-      src += down;
     if (hy && !j) {
       pa0 = v0, pa1 = v1, pb0 = u0, pb1 = u1;
       continue;
@@ -581,21 +587,20 @@ static inline __attribute__((always_inline)) void predict_mode(const struct tile
       r0 = avg4(pa0, pb0, v0, u0), r1 = avg4(pa1, pb1, v1, u1);
     if (hy)
       pa0 = v0, pa1 = v1, pb0 = u0, pb1 = u1;
-    u64 *d1 = c ? dst + 8 : dst + 1; /* Cr's line, or the second half of Y's */
     if (avg)
-      r0 = avg2(dst[0], r0), r1 = avg2(*d1, r1);
-    dst[0] = r0, *d1 = r1;
+      r0 = avg2(dst[0], r0), r1 = avg2(dst[1], r1);
+    dst[0] = r0, dst[1] = r1;
     dst += dstep;
   }
 }
 
-static void predict(const struct tile *t, const struct req *q, int avg) {
+static void predict(const struct req *q, int avg) {
 #define PRED(mode)                                                                                     \
   case mode:                                                                                           \
     if (q->c)                                                                                          \
-      predict_mode(t, q, avg, mode, 1);                                                                \
+      predict_mode(q, avg, mode, 1);                                                                   \
     else                                                                                               \
-      predict_mode(t, q, avg, mode, 0);                                                                \
+      predict_mode(q, avg, mode, 0);                                                                   \
     break;
   switch (q->mode) {
     PRED(0)
@@ -625,29 +630,32 @@ static struct item *issue(struct pb *p, u32 col, u32 row, int intra, int coded) 
   if (intra)
     return it;
   u8 *mb = SPR(SPR_OUT(k));
-  u32 at[2 * TILE_MAX], qwc[2 * TILE_MAX], nt = 0;
+  u32 at[4 * REQ_MAX], qwc[4 * REQ_MAX], nt = 0;
   u32 spr = SPR_TILES(k);
   for (int s = 0; s < 2; s++) {
     if (!(p->dirs & (s ? MB_BWD : MB_FWD)))
       continue;
-    struct tile *t = &it->t[s];
     it->n[s] = (u8)requests(p, col, row, s, p->field, mb, it->q[s]);
-    tile_of(it->q[s], it->n[s], t);
-    if (t->nr > TILE_MAX || t->nc > TILE_MAX || t->r0 < 0 || t->c0 < 0 || t->r0 + t->nr > m->mbh ||
-        t->c0 + t->nc > m->mbw)
-      continue; /* cannot be (the blocks are kept inside the picture) */
-    t->spr = SPR(spr);
-    spr += (u32)(t->nr * t->nc) * 384u;
-    for (int r = 0; r < t->nr; r++, nt++) {
-      at[nt] = p->from_pa[s] + ((u32)(t->r0 + r) * m->mbw + (u32)t->c0) * 384u;
-      qwc[nt] = (u32)t->nc * 24u;
+    /* a REF a column of each block's tile (the blocks are kept inside the
+       picture by place) */
+    for (int i = 0; i < it->n[s]; i++) {
+      struct req *q = &it->q[s][i];
+      tile_of(q);
+      q->spr = SPR(spr);
+      spr += (u32)q->nl * q->nc * 16u;
+      u32 c0 = (u32)q->x >> (q->c ? 3 : 4);
+      for (u32 j = 0; j < q->nc; j++, nt++) {
+        at[nt] = p->from_pa[s] + (q->c ? mx_vpic_c(m->mbw, m->mbh, c0 + j, q->l0)
+                                       : mx_vpic_y(m->mbw, m->mbh, c0 + j, q->l0));
+        qwc[nt] = q->nl;
+      }
     }
     it->dirs |= (u8)(1 << s);
   }
   if (!it->dirs)
     return it;
-  /* the chain (the one before is done with it): a REF a row of
-     macroblocks, the last a REFE; uncached memory, written, never read */
+  /* the chain (the one before is done with it): a REF a column of a
+     block's tile, the last a REFE; uncached memory, written, never read */
   dma_done(MX_CH_TOSPR);
   for (u32 i = 0; i < nt; i++) {
     p->tags[i * 2] = mx_dmatag(i + 1 < nt ? MX_TAG_REF : MX_TAG_REFE, qwc[i], (mx_paddr){at[i]}, 0);
@@ -684,7 +692,7 @@ static void finish(struct pb *p, u32 k) {
       if (it->dirs >> s & 1) {
         for (int i = 0; i < it->n[s]; i++) {
           PROF(mx_mpeg_prof.modes[ty][it->q[s][i].mode]++);
-          predict(&it->t[s], &it->q[s][i], avg);
+          predict(&it->q[s][i], avg);
         }
         avg = 1;
       }
@@ -702,16 +710,18 @@ typedef s16 s16x8 __attribute__((vector_size(16)));
 typedef u8 u8x16 __attribute__((vector_size(16)));
 
 /* BDEC's macroblock into the one being put together: an intra one as it is,
-   another added to the prediction. Both are 384 samples in the same order,
-   16-byte aligned: sixteen at a time in the EE's 128-bit registers (the
-   bytes widened to 16 bits, added, kept within 0 .. 255, packed again). */
+   another added to the prediction. BDEC's 384 samples are Y, Cb, Cr; the
+   macroblock's Y, then Cb's and Cr's lines side by side: sixteen at a time
+   in the EE's 128-bit registers (the bytes widened to 16 bits, added, kept
+   within 0 .. 255, packed again). */
 static void blocks(const void *block, void *mb, int intra) {
   const s16x8 *b = (const s16x8 *)block;
   u8x16 *d = (u8x16 *)mb;
   const u8x16 zero = {0};
   const s16x8 max = {255, 255, 255, 255, 255, 255, 255, 255};
   for (u32 i = 0; i < 24; i++) {
-    s16x8 lo = b[i * 2], hi = b[i * 2 + 1];
+    /* Y's line i, or chroma line i - 16: Cb's and Cr's */
+    s16x8 lo = i < 16 ? b[i * 2] : b[16 + i], hi = i < 16 ? b[i * 2 + 1] : b[24 + i];
     if (!intra) {
       u8x16 px = d[i];
       lo += (s16x8)__builtin_shufflevector(px, zero, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
@@ -728,14 +738,21 @@ static void blocks(const void *block, void *mb, int intra) {
   }
 }
 
-/* Item k's macroblock to its place in the picture (fromSPR) */
-static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
+static void put(u32 to, u32 spr, u32 qwc) {
   dma_done(MX_CH_FROMSPR);
-  MX_DMA_REG(MX_CH_FROMSPR, MADR) = p->cur_pa + (row * p->m->mbw + col) * 384u;
-  MX_DMA_REG(MX_CH_FROMSPR, SADR) = SPR_OUT(k);
-  MX_DMA_REG(MX_CH_FROMSPR, QWC) = 24;
+  MX_DMA_REG(MX_CH_FROMSPR, MADR) = to;
+  MX_DMA_REG(MX_CH_FROMSPR, SADR) = spr;
+  MX_DMA_REG(MX_CH_FROMSPR, QWC) = qwc;
   mx_sync();
   MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_NORMAL | MX_CHCR_STR;
+}
+
+/* Item k's macroblock to its place in the picture (fromSPR): Y, then the
+   chroma */
+static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
+  const struct mx_mpeg *m = p->m;
+  put(p->cur_pa + mx_vpic_y(m->mbw, m->mbh, col, row * 16), SPR_OUT(k), 16);
+  put(p->cur_pa + mx_vpic_c(m->mbw, m->mbh, col, row * 8), SPR_OUT(k) + 256, 8);
 }
 
 /* The slices of a picture, macroblock by macroblock. Returns MX_MPEG_MORE,
@@ -745,7 +762,7 @@ static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur)
   p.cur = frame(m, cur);
   p.from[0] = frame(m, m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]);
   p.from[1] = frame(m, m->ref[1]);
-  u32 fbytes = (u32)m->mbw * m->mbh * 384u;
+  u32 fbytes = MX_VPIC_BYTES(m->mbw, m->mbh);
   p.cur_pa = m->frames_pa + cur * fbytes;
   p.from_pa[0] = m->frames_pa + (m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]) * fbytes;
   p.from_pa[1] = m->frames_pa + m->ref[1] * fbytes;

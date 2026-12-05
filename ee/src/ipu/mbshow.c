@@ -4,11 +4,12 @@
    GS memory (work, two pages):
      page A (CT32, 64 wide): the strip (0, 0) 64 x 16; pos at (0, 16) and
        neg at (32, 16), 32 x 8 each: the chroma terms that add / subtract
-     page B (T8, 128 wide): the strip's macroblocks as they lie, each 8
-       wide and 48 high at (8i, 0): Y's lines in halves (left half on even
-       rows, right half on odd ones), then Cb (rows 32-39) and Cr (40-47).
-       So one transfer a macroblock, and the strip's Cb and Cr are 32 x 8
-       pictures. It takes blocks 0-3, 8, 9 (T8 blocks are 16 x 16, in the
+     page B (T8, 128 wide): the strip's macroblocks as they lie in the
+       picture (<mx/vpic.h>), each 8 wide and 48 high at (8i, 0): Y's lines
+       in halves (left half on even rows, right half on odd ones), then the
+       chroma's lines, Cb's on even rows from 32, Cr's on odd ones. So one
+       transfer a macroblock (its two pieces), and the strip's Cb and Cr
+       are 32 x 8 pictures read every other row. It takes blocks 0-3, 8, 9 (T8 blocks are 16 x 16, in the
        page as CT32's); the five CLUTs (16 x 16 CT32,
        four blocks each) are at blocks 4, 12, 16, 20, 24.
 
@@ -25,11 +26,12 @@
 #include <mx/gs.h>
 #include <mx/hw/formats.h>
 #include <mx/mbshow.h>
+#include <mx/vpic.h>
 
 #define N MX_MBSHOW_STRIP
 #define SW (16 * N)
-#define STRIP_QW 38
-#define MB_QW 6
+#define STRIP_QW 42 /* 4 macroblocks of MB_QW, the call 3, the copy 11 */
+#define MB_QW 7
 
 enum { C_Y, C_CBP, C_CBN, C_CRP, C_CRN, NCLUT };
 static const u8 clut_block[NCLUT] = {4, 12, 16, 20, 24};
@@ -94,26 +96,26 @@ static u64 *sprite(u64 *c, u64 alpha, u32 x0, u32 y0, u32 x1, u32 y1, u32 u0, u3
 static u64 *passes(u64 *c, const struct gs *g) {
   u64 *tag = c;
   c += 4; /* the ret tag and the GIF tag, written at the end */
-  const u32 cw = 8 * N, pos = 0, neg = cw, cy = 32, cr = 40;
+  const u32 cw = 8 * N, pos = 0, neg = cw, cy = 32, cr = 33; /* chroma rows: every other one */
   c = ad(c, MX_GS_REG_DTHE, 0); /* DTHE dithers CT32 too: only for the copy */
   c = ad(c, MX_GS_REG_FRAME_1, mx_gs_frame(g->pa, 1, MX_GS_PSM_CT32, 0));
   c = ad(c, MX_GS_REG_SCISSOR_1, mx_gs_scissor(0, SW - 1, 0, 23));
   /* the chroma: neg = Cb- + Cr- - Cb+ - Cr+, pos = Cb+ + Cr+ - Cb- - Cr-,
      the adds first: the clamp at 0 is then the clamp of the sum */
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CBN));
-  c = sprite(c, 0, neg, 16, neg + cw, 24, 0, cy, cw, cy + 8);
+  c = sprite(c, 0, neg, 16, neg + cw, 24, 0, cy, cw, cy + 16);
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CRN));
-  c = sprite(c, ADD, neg, 16, neg + cw, 24, 0, cr, cw, cr + 8);
+  c = sprite(c, ADD, neg, 16, neg + cw, 24, 0, cr, cw, cr + 16);
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CBP));
-  c = sprite(c, 0, pos, 16, pos + cw, 24, 0, cy, cw, cy + 8);
-  c = sprite(c, SUB, neg, 16, neg + cw, 24, 0, cy, cw, cy + 8);
+  c = sprite(c, 0, pos, 16, pos + cw, 24, 0, cy, cw, cy + 16);
+  c = sprite(c, SUB, neg, 16, neg + cw, 24, 0, cy, cw, cy + 16);
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CRP));
-  c = sprite(c, ADD, pos, 16, pos + cw, 24, 0, cr, cw, cr + 8);
-  c = sprite(c, SUB, neg, 16, neg + cw, 24, 0, cr, cw, cr + 8);
+  c = sprite(c, ADD, pos, 16, pos + cw, 24, 0, cr, cw, cr + 16);
+  c = sprite(c, SUB, neg, 16, neg + cw, 24, 0, cr, cw, cr + 16);
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CBN));
-  c = sprite(c, SUB, pos, 16, pos + cw, 24, 0, cy, cw, cy + 8);
+  c = sprite(c, SUB, pos, 16, pos + cw, 24, 0, cy, cw, cy + 16);
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_CRN));
-  c = sprite(c, SUB, pos, 16, pos + cw, 24, 0, cr, cw, cr + 8);
+  c = sprite(c, SUB, pos, 16, pos + cw, 24, 0, cr, cw, cr + 16);
   /* Y: each macroblock's halves, every other texture row */
   c = ad(c, MX_GS_REG_TEX0_1, tex0_t8(g, C_Y));
   for (u32 i = 0; i < N; i++)
@@ -197,7 +199,8 @@ u32 mx_mbshow_chain(u64 *tags, u32 mbw, u32 mbh, const void *mbs, u32 dbp, u32 d
         c = ad(c, MX_GS_REG_TRXPOS, mx_gs_trxpos(0, 0, 8 * j, 0, 0));
         c = ad(c, MX_GS_REG_TRXDIR, 0);
         c = mx_e_giftag(c, 24, 0, -1, MX_GIF_FLG_IMAGE, 0, 0);
-        c = mx_e_tag(c, MX_TAG_REF, 24, MX_PADDR_NONE, 0, 0); /* mx_mbshow_source */
+        c = mx_e_tag(c, MX_TAG_REF, 16, MX_PADDR_NONE, 0, 0); /* Y, chroma: mx_mbshow_source */
+        c = mx_e_tag(c, MX_TAG_REF, 8, MX_PADDR_NONE, 0, 0);
       }
       c = mx_e_call(c, seg, 2, 0, 0);
       c = mx_e_ad_tag(c, 1, 0);
@@ -231,14 +234,16 @@ void mx_mbshow_source(u64 *tags, u32 mbw, u32 mbh, const void *mbs) {
   u32 strips_row = (mbw + N - 1) / N;
   /* written past the cache: the DMAC reads the chain */
   volatile u64 *t = MX_UNCACHED(tags) + 2 * tags[1];
-  mx_paddr pa = mx_paddr_range(mbs, (u32)mbw * mbh * 384u);
+  mx_paddr pa = mx_paddr_range(mbs, MX_VPIC_BYTES(mbw, mbh));
   for (u32 row = 0; row < mbh; row++)
     for (u32 s = 0; s < strips_row; s++) {
       for (u32 j = 0; j < N; j++) {
         /* past the row's end: its last macroblock again */
         u32 col = s * N + j < mbw ? s * N + j : mbw - 1;
-        u32 off = (row * mbw + col) * 384u;
-        t[2 * (MB_QW * j + 5)] = mx_dmatag(MX_TAG_REF, 24, mx_paddr_add(pa, off), 0);
+        t[2 * (MB_QW * j + 5)] =
+            mx_dmatag(MX_TAG_REF, 16, mx_paddr_add(pa, mx_vpic_y(mbw, mbh, col, row * 16)), 0);
+        t[2 * (MB_QW * j + 6)] =
+            mx_dmatag(MX_TAG_REF, 8, mx_paddr_add(pa, mx_vpic_c(mbw, mbh, col, row * 8)), 0);
       }
       t += 2 * STRIP_QW;
     }

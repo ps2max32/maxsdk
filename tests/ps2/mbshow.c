@@ -1,5 +1,5 @@
-/* <mx/mbshow.h>: RAW8 macroblocks shown by the GS, against the IPU's CSC
-   of the same macroblocks.
+/* <mx/mbshow.h>: pictures in columns (<mx/vpic.h>) shown by the GS,
+   against the IPU's CSC of the same macroblocks.
      1 a picture of 7 x 3 macroblocks (a strip and a part of one a row) in
        the legal range (Y 16-235, Cb/Cr 16-240) into a CT32 buffer at
        (16, 32): within 1 of the IPU's RGB32; the buffer around it untouched
@@ -12,6 +12,7 @@
 
 #include <mx/ipu.h>
 #include <mx/mbshow.h>
+#include <mx/vpic.h>
 
 #define MBW 7
 #define MBH 3
@@ -23,6 +24,7 @@
 #define Y0 32
 
 static u8 pic[2][MBW * MBH * 384] MX_ALIGNED(64) MX_IRQ_BSS;
+static u8 raw8[MBW * MBH * 384] MX_ALIGNED(64) MX_IRQ_BSS;
 static u32 ipu[MBW * MBH * 256] MX_ALIGNED(64) MX_IRQ_BSS;
 static u64 tags[2 * (MX_MBSHOW_QW(MBW, MBH) + 3)] MX_ALIGNED(64) MX_IRQ_BSS;
 static u64 clr[64] MX_ALIGNED(64) MX_IRQ_BSS;
@@ -36,7 +38,7 @@ static u32 rnd(void) {
 
 static void make(u8 *p) {
   for (u32 i = 0; i < MBW * MBH * 384; i++)
-    p[i] = (u8)(i % 384 < 256 ? 16 + rnd() % 220 : 16 + rnd() % 225);
+    p[i] = (u8)(i < MBW * MBH * 256 ? 16 + rnd() % 220 : 16 + rnd() % 225); /* Y, then chroma */
   mx_dcache_writeback(p, MBW * MBH * 384);
 }
 
@@ -77,7 +79,21 @@ static void clear(u32 fb, u32 psm) {
 /* the largest difference of the picture in the buffer to the IPU's; the
    pixels around it must be the clear colour */
 static u32 compare(u32 fb, u32 psm, const u8 *p) {
-  CHECK_EQ(mx_ipu_csc(p, MBW * MBH, 0, ipu), MBW * MBH);
+  /* the picture's macroblocks as the IPU's RAW8: Y, Cb, Cr */
+  for (u32 m = 0; m < MBW * MBH; m++) {
+    u32 col = m % MBW, row = m / MBW;
+    u8 *d = raw8 + m * 384;
+    for (u32 l = 0; l < 16; l++)
+      for (u32 k = 0; k < 16; k++)
+        d[l * 16 + k] = p[mx_vpic_y(MBW, MBH, col, row * 16 + l) + k];
+    for (u32 l = 0; l < 8; l++)
+      for (u32 k = 0; k < 8; k++) {
+        d[256 + l * 8 + k] = p[mx_vpic_c(MBW, MBH, col, row * 8 + l) + k];
+        d[320 + l * 8 + k] = p[mx_vpic_c(MBW, MBH, col, row * 8 + l) + 8 + k];
+      }
+  }
+  mx_dcache_writeback(raw8, sizeof raw8);
+  CHECK_EQ(mx_ipu_csc(raw8, MBW * MBH, 0, ipu), MBW * MBH);
   mx_dcache_invalidate(ipu, sizeof ipu);
   int c16 = psm == MX_GS_PSM_CT16;
   CHECK_EQ(mx_gs_download(back, MX_GS_PAGE(fb), BW / 64, psm, 0, 0, BW, BH), 0);

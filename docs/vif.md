@@ -50,3 +50,27 @@ n-th quadword: the slot of one input in in-place vertices.
   memory port sharing).
 * STMOD stays set: an UNPACK after a STMOD 1 stream (a header, the uniforms) gets ROW added
   too; vumax resets it before every batch and context.
+
+## Reference macroblocks into VU1 (video, PS2 SCPH-90006, 2026-12-05)
+
+The inputs of a B macroblock for VU1 (`video-pipeline.md`): of each of two references the
+16 × 16 Y block (17 × 17 with half pixels) and the 8 × 8 Cb and Cr blocks (9 × 9) anywhere in
+a 1920 × 1088 frame in memory, by REF tags of whole quadwords, UNPACK V4-8U; and BDEC's
+residual (384 × 16 bits, V4-16). VIF1 source chain, VU1 idle, EE cycles a macroblock over
+1020 (`probe/p43_vifref.c`).
+
+| Frames as | Vectors | REFs a macroblock | Cycles | A 1080 picture | Chain built on the EE |
+|---|---|---|---|---|---|
+| macroblocks (the IPU's RAW8 order) | random, half pixels | 23 | 1896 | 52 ms | 4074 cycles (the probe's general code) |
+| … | the same, UNPACK V4-32 (no widening) | 23 | 1882 | 52 ms | |
+| … | zero | 7 | 819 | 22 ms | |
+| columns (16 pixels wide: Y lines, then Cb and Cr lines in a quadword each) | random, half pixels | 8 | 1212 | 33 ms | 458 |
+| … | zero | 5 | 742 | 20 ms | 346 |
+| the residual alone | | 1 | 295 (3.1 a VU quadword) | 8 ms | |
+
+- With frames as macroblocks a REF costs about 70-80 cycles whatever its size, and the
+  widening of V4-8 nothing (V4-32 of the same tags takes as long): the scattered fetches are
+  the cost. A block spans up to 2 × 2 macroblocks in three planes: up to 12 REFs a reference.
+- In columns a reference is at most 4 REFs, and the cost follows the data: about 2.4 cycles
+  a VU quadword written (UNPACK V4-8's 2.1 and the tags), 512 quadwords for a random B
+  macroblock with its residual.

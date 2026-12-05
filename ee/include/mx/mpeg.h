@@ -105,13 +105,13 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
               written by the DMAC only, through the scratchpad: 64-byte
               aligned, one physical piece (core or pinned memory)
    The decoder uses all of the scratchpad while it decodes a picture.
-   Every picture is then decoded a macroblock a BDEC command to Y, Cb, Cr,
-   the prediction added on the EE: mx_mpeg_picture gives the pictures in the
+   Every picture is then decoded a macroblock a BDEC command, the prediction
+   added on the EE, into a frame in columns (<mx/vpic.h>): mx_mpeg_picture gives the pictures in the
    order of display, a reference picture when the next one has been decoded
    (MX_MPEG_NONE: nothing to show for this one), and mx_mpeg_flush the last.
    A picture given out is converted to RGB in out by CSC, or, with no out,
-   stays as macroblocks (RAW8, <mx/ipu.h>) at mx_mpeg_shown for the GS to
-   convert while it shows them (<mx/mbshow.h>): the next picture is decoded
+   stays in its frame at mx_mpeg_shown for the GS to convert while it
+   shows it (<mx/mbshow.h>): the next picture is decoded
    into another frame, so the GS may read it until the one after is given
    out.
    Frame pictures with frame and field prediction; field pictures and dual
@@ -121,12 +121,13 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
 #define MX_MPEG_REF_BYTES(mbw, mbh) \
   (MX_MPEG_FRAMES * (mbw) * (mbh) * 384u + 256u) /* and the prediction's DMA chain */
 void mx_mpeg_refs(struct mx_mpeg *m, void *frames);
-/* With mx_mpeg_refs: the macroblocks (RAW8) of the picture given out last,
-   in frames; 0 before the first. */
+/* With mx_mpeg_refs: the frame (<mx/vpic.h>) of the picture given out
+   last; 0 before the first. */
 const void *mx_mpeg_shown(const struct mx_mpeg *m);
-/* RAW8 macroblocks at mbs (mbw * mbh, one physical piece, not in the data
-   cache) to out as the decoder's RGB, by the IPU's CSC. */
-void mx_mpeg_convert(const struct mx_mpeg *m, const void *mbs, void *out);
+/* A frame (<mx/vpic.h>, mbw x mbh, as mx_mpeg_shown gives it) to out as
+   the decoder's RGB macroblocks, by the IPU's CSC (gathered into RAW8 on
+   the EE a few macroblocks at a time). */
+void mx_mpeg_convert(const struct mx_mpeg *m, const void *pic, void *out);
 /* At the stream's end (MX_MPEG_END): the picture still held, to out.
    MX_MPEG_PICTURE, or MX_MPEG_NONE if there is none. */
 int mx_mpeg_flush(struct mx_mpeg *m, void *out);

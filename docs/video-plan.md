@@ -143,7 +143,7 @@ picture, the prediction took 8.3 ms, reading the macroblocks' headers and vector
 about 6.5 ms, the conversion for showing 6.5 ms, the blocks into the picture 3.6 ms, BDEC 2.0
 ms. It is 12.4 ms now (720 x 576: 20.7 ms), by:
 
-- pictures kept as macroblocks (the IPU's RAW8) and not as planes: `CSC` takes a picture as
+- (until 2026-12-05; now in columns, `<mx/vpic.h>`, `video-pipeline.md`) pictures kept as macroblocks (the IPU's RAW8) and not as planes: `CSC` takes a picture as
   it lies (no copy for showing), and a prediction reads about half the cache lines (its
   reference block is in two to four macroblocks side by side, fetched into a small buffer on
   the stack; the prediction is bound by memory, the references are not in the 8 KiB cache);
@@ -193,7 +193,7 @@ What it takes, from the numbers above:
   the EE and in the waits between the two: each macroblock's header and vectors by
   VDEC/FDEC, the prediction, the add. The EE and the IPU have to work beside each other
   almost all the time.
-- Memory: three pictures as RAW8 macroblocks (3.1 MiB each, 9.4 MiB), the RGB16 picture to
+- Memory: three pictures (3.1 MiB each, RAW8 macroblocks then, columns now: the same size, 9.4 MiB), the RGB16 picture to
   send (4.2 MiB, two of them to decode one ahead) and the chain (0.8 MiB): 14-19 MiB that the
   DMAC reaches. A program with 7.3 MiB of core did not start (above): the kernel's side first.
 - GS memory stays as for I pictures: the one CT16 buffer shown, nothing else.

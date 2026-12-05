@@ -23,8 +23,13 @@ less but shares the scratchpad and the bus (the pipelined prediction, 91.6 -> 90
 
 ## Common formats (what the blocks pass on)
 
-- **Macroblock** (RAW8): 384 bytes, Y 16 x 16, Cb 8 x 8, Cr 8 x 8, 4:2:0, as the IPU writes
-  and reads it. Pictures are arrays of macroblocks in raster order (`mx_mpeg_refs`' frames).
+- **Picture in columns** (`<mx/vpic.h>`, since 2026-12-05): 4:2:0, Y column after column
+  (16 pixels wide, all lines of a column one after the other), then the chroma columns (8
+  wide, a line a quadword: Cb's 8 bytes, Cr's 8). A macroblock is two pieces (Y 16 quadwords,
+  chroma 8); a reference block anywhere is one DMA piece a column it touches for Y and one for
+  both chroma planes (`vif.md`: 8 REFs a random B macroblock instead of 23). The decoder's
+  frames, mbshow's input. The IPU's CSC wants RAW8 macroblocks (Y 16 x 16, Cb 8 x 8, Cr 8 x 8):
+  `mx_mpeg_convert` gathers them on the EE (only for RGB asked for, not for the screen).
 - **Residual**: 384 signed 16-bit samples in the same order (the IPU's RAW16 from BDEC).
 - **Macroblock command**: position, intra or not, coded or not, for each direction the
   reference picture, the vector and the filter (half pixel bilinear for MPEG-1/2 and H.263;
@@ -40,7 +45,7 @@ less but shares the scratchpad and the bus (the pipelined prediction, 91.6 -> 90
 | residual | coefficients or the IPU's bit stream | residual | IPU BDEC (MPEG-1/2); VU0 or VU1 IDCT (others, as SMS did on VU0) |
 | predict + reconstruct | commands, references, residual | macroblock | EE (MMI) for pictures that are references; VU1 for pictures that are only shown |
 | store | macroblock | picture in memory | DMA (fromSPR) |
-| show | macroblock(s) | pixels on the screen | **GS** (below): RAW8 as T8 textures, CLUTs and blending into a CT32 strip, a dithered sprite into the CT16 frame buffer; or IPU CSC -> RGB16 -> PATH3 (costs the IPU 19 ms a picture) |
+| show | picture in columns | pixels on the screen | **GS** (below): macroblocks as T8 textures, CLUTs and blending into a CT32 strip, a dithered sprite into the CT16 frame buffer; or IPU CSC -> RGB16 -> PATH3 (costs the IPU 19 ms a picture) |
 
 ## The show block on the GS (measured 2026-12-05, `probe/p42_gscsc.c`)
 
@@ -86,13 +91,13 @@ pictures go at 620 MB/s): frames stored as planes per strip would need 3 packets
 ## The MPEG-2 1080p24 mapping
 
 - **I pictures**: as now, IDEC on the IPU (23.6 ms), shown through the IPU's RGB16; or BDEC
-  into RAW8 and shown by the GS like the others (IDEC's CSC is then not needed).
+  into a frame in columns and shown by the GS like the others (IDEC's CSC is then not needed).
 - **P pictures** (references): EE parses (IPU VDEC/BDEC) and predicts into the scratchpad,
   DMA stores; shown later by the show block.
 - **B pictures** (two of three, never references): the EE parses and drives BDEC only, and
-  builds a VIF chain per macroblock: the reference macroblocks by REF tags (UNPACK V4-8U),
+  builds a VIF chain per macroblock: the reference blocks by REF tags, one a column (UNPACK V4-8U),
   BDEC's residual from the scratchpad (UNPACK V4-16), the command. VU1 predicts and adds
-  (RAW8 out, to the GS's show block). The EE's B work drops from about 75 ms to the parsing
+  (into a frame in columns, for the GS's show block). The EE's B work drops from about 75 ms to the parsing
   (15 ms) plus the chains.
 - **Every picture is shown by the GS** (27.6 ms, beside the others).
 - The unaligned reference: the VIF starts an UNPACK on any 4-byte word (extra words unpacked
@@ -115,7 +120,15 @@ only the parser and the residual block change.
    picture, within 1 of the IPU. VU1 was the plan (hand VSM), but its lower bound is 37 ms.
    In `<mx/movie.h>` for P and B pictures (done, above); the upload in fewer packets is left
    for when the GS's time counts (it is hidden behind the decoding now).
-2. **Unaligned reference into VU1** by the VIF (4-byte start, MR32 for the rest); measured.
+2. **Unaligned reference into VU1** by the VIF (4-byte start, MR32 for the rest); measured
+   (2026-12-05, `vif.md`, `probe/p43_vifref.c`): with frames as macroblocks a random B
+   macroblock's inputs take 23 REFs and 1896 cycles of the VIF (52 ms a 1080 picture), bound
+   by the number of REFs; with frames in 16-pixel columns (Cb and Cr lines side by side) 8
+   REFs and 1212 cycles (33 ms), bound by UNPACK's writes; zero vectors 742 (20 ms). So the
+   frames are in columns since (`<mx/vpic.h>`): decoder, mbshow and their tests changed; the
+   EE path costs 68.0 ms a 1080 picture instead of 65.6 (more, smaller REFs for its tiles,
+   two puts a macroblock). Real streams' vectors and coded blocks to be counted next (skipped
+   macroblocks have no residual).
 3. **Predict + reconstruct on VU1** (half pixel, both directions, the residual), against the
    EE's results bit for bit.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
