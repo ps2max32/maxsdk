@@ -1,9 +1,11 @@
 #!/bin/sh
 # The streams of tests/ps2/mpeg.c and what ffmpeg decodes them to (4:2:0
 # planes, frame after frame): two frames of Big Buck Bunny, small.
-#   tools/mpeg-fixtures.sh <big_buck_bunny_480p_h264.mov>
-# (from https://download.blender.org/peach/bigbuckbunny_movies/, in a zip).
-# Run from maxsdk's directory; needs ffmpeg (with libmp3lame).
+#   tools/mpeg-fixtures.sh <big_buck_bunny_480p_h264.mov> [<big_buck_bunny_1080p_surround.avi>]
+# (both from https://download.blender.org/peach/bigbuckbunny_movies/, the
+# first in a zip; the second, for the AC-3 5.1 sound, may be left out).
+# Run from maxsdk's directory; needs ffmpeg (with libmp3lame) and a C
+# compiler for the PC (cc).
 #   a: MPEG-2, progressive, the default tables, 64 x 48
 #   b: MPEG-2, interlaced (field DCT), alternate scan, the second VLC table,
 #      the non-linear quantizer scale, 10-bit DC, its own matrices, 72 x 40
@@ -51,4 +53,26 @@ ffmpeg -v error -y -ss 163 -t 0.3 -i "$1" -vn -c:a libmp3lame -b:a 32k -ar 22050
 for f in mp3_js mp3_lsf; do
   ffmpeg -v error -y -c:a mp3float -i $D/$f.mp3 -f s16le $D/$f.pcm
 done
+# AC-3, with the dither flags cleared (tools/ac3-nodither.c: so that the
+# samples do not depend on a decoder's noise), and ffmpeg's samples of it:
+# stereo from ffmpeg's encoder at 44.1 kHz (coupling, rematrixing), 0.4 s
+T=$(mktemp -d)
+trap 'rm -rf $T' EXIT
+cc -O2 -Iee/include -o $T/ac3-nodither tools/ac3-nodither.c
+ffmpeg -v error -y -ss 163 -t 0.4 -i "$1" -vn -c:a ac3 -b:a 96k -ar 44100 -ac 2 -f ac3 $T/st.ac3
+$T/ac3-nodither $T/st.ac3 $D/ac3_st.ac3
+ffmpeg -v error -y -i $D/ac3_st.ac3 -f s16le $D/ac3_st.pcm
+# 5.1 at 448 kbit/s (Dolby's encoder: frames of 1792 bytes; short blocks in
+# frame 672), 12 frames, mixed to two as A/52 7.8 (the centre and the
+# surrounds at -3 dB, the LFE out). ffmpeg starts at frame 636: it gets the
+# first frame with short and long blocks side by side wrong (639).
+if [ -f "$2" ]; then
+  ffmpeg -v error -y -i "$2" -map 0:a -c copy -f ac3 $T/all.ac3
+  dd if=$T/all.ac3 of=$T/51.ac3 bs=1792 skip=636 count=42 2>/dev/null
+  $T/ac3-nodither $T/51.ac3 $T/51nd.ac3
+  dd if=$T/51nd.ac3 of=$D/ac3_51.ac3 bs=1792 skip=30 2>/dev/null
+  ffmpeg -v error -y -i $T/51nd.ac3 -af 'pan=stereo|c0=0.41421356*c0+0.29289322*c2+0.29289322*c4|c1=0.41421356*c1+0.29289322*c2+0.29289322*c5' \
+    -f s16le $T/51.pcm
+  tail -c $((12 * 1536 * 4)) $T/51.pcm > $D/ac3_51.pcm
+fi
 ls -l $D

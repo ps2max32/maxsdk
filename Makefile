@@ -167,6 +167,8 @@ $(OUT)/tests/mp2.elf: CFLAGS += -Wno-c23-extensions
 $(OUT)/tests/mp2.elf: $(wildcard $(HERE)/tests/ps2/data/mp2_*)
 $(OUT)/tests/mp3.elf: CFLAGS += -Wno-c23-extensions
 $(OUT)/tests/mp3.elf: $(wildcard $(HERE)/tests/ps2/data/mp3_*)
+$(OUT)/tests/ac3.elf: CFLAGS += -Wno-c23-extensions
+$(OUT)/tests/ac3.elf: $(wildcard $(HERE)/tests/ps2/data/ac3_*)
 # tests/ps2/pic.c: its pictures (tools/pic-fixtures.sh)
 $(OUT)/tests/pic.elf: CFLAGS += -Wno-c23-extensions
 $(OUT)/tests/pic.elf: $(wildcard $(HERE)/tests/ps2/data/pic_*)
