@@ -268,14 +268,6 @@ static u8 *frame(const struct mx_mpeg *m, u32 f) { return m->frames + f * MX_VPI
 /* Eight pixels at a time in a 64-bit register: the EE's are that wide */
 /* (a + b + 1) >> 1 of each byte */
 static inline u64 avg2(u64 a, u64 b) { return (a | b) - (((a ^ b) & 0xFEFEFEFEFEFEFEFEull) >> 1); }
-/* (a + b + c + d + 2) >> 2 of each byte: the upper six bits and the lower
-   two apart, neither sum leaves its byte */
-static inline u64 avg4(u64 a, u64 b, u64 c, u64 d) {
-  const u64 hi = 0xFCFCFCFCFCFCFCFCull, lo = 0x0303030303030303ull;
-  u64 h = ((a & hi) >> 2) + ((b & hi) >> 2) + ((c & hi) >> 2) + ((d & hi) >> 2);
-  u64 l = (a & lo) + (b & lo) + (c & lo) + (d & lo) + 0x0202020202020202ull;
-  return h + ((l >> 2) & lo);
-}
 
 /* CSC takes macroblocks as the IPU's RAW8 (Y 16 x 16, Cb 8 x 8, Cr 8 x 8):
    gathered from the columns on the EE, a batch at a time */
@@ -363,6 +355,7 @@ struct pb {
   u8 sel[2][2];        /* field prediction: the reference field of [field][direction] */
   u8 dirs, field;      /* the last macroblock's directions (MB_FWD | MB_BWD), field prediction */
   u8 slot, fetching;   /* the item issued last; the one whose tiles were asked for last (0xFF: none) */
+  u32 pcr;             /* D_PCR without our CPC bits */
   struct item it[2];   /* the macroblock being finished and the one issued */
   u32 qsc;
   u32 cur_pa, from_pa[2]; /* the pictures' physical addresses, for the DMAC */
@@ -555,6 +548,7 @@ static void vectors(struct pb *p, int s, int field) {
 #define SPR_TILES(k) (0x0600u + (k) * 0x1B00u) /* both directions' tiles: 3328 bytes at most */
 #define SPR_OUT(k) (0x3C00u + (k) * 0x1A0u)    /* the macroblock put together, as fromSPR's destination chain: a tag, Y; a tag, Cb and Cr line by line */
 #define SPR_MB(k) (SPR_OUT(k) + 16u)            /* its Y */
+#define SPR_SPARE 0x3FF0u                        /* a quadword for nothing */
 #define MB_C 272u /* its chroma, bytes after Y */
 #define SPR(off) ((u8 *)(uintptr_t)(0x70000000u + (off)))
 
@@ -627,35 +621,45 @@ static inline __attribute__((always_inline)) void predict_mode(const struct req 
   /* word k of a line (0, 1 of its column, then the next column's; a last
      word read but shifted out entirely, when a line ends on a word); for
      chroma Cb's word (Cr's is the one after) */
-  u32 wy[5] = {0, 1, next, next + 1, next + 1}, wc[3] = {0, next, next};
+  u32 wy[4] = {0, 1, next, next + 1}, wc[2] = {0, next};
   const u32 *wo = c ? wc : wy;
-  u32 i0 = o >> 3, s0 = (o & 7) * 8, i1 = (o + 1) >> 3, s1 = ((o + 1) & 7) * 8;
+  u32 i0 = o >> 3, s0 = (o & 7) * 8;
   u32 a0 = wo[i0], a1 = wo[i0 + 1], a2 = c ? 0 : wo[i0 + 2];
-  u32 b0 = hx ? wo[i1] : 0, b1 = hx ? wo[i1 + 1] : 0, b2 = hx && !c ? wo[i1 + 2] : 0;
   const u64 *src = (const u64 *)(const void *)q->spr;
   const u32 adv = q->adv;
+  /* the line before: its pixels (mode 2), or (mode 3) the sums of its
+     pixel and the one to the right, the upper six bits (shifted down) and
+     the lower two apart: (a + b + c + d + 2) >> 2 of each byte from them
+     without a sum leaving its byte, each line's sums made once */
   u64 pa0 = 0, pa1 = 0, pb0 = 0, pb1 = 0;
+  const u64 hi = 0xFCFCFCFCFCFCFCFCull, lo = 0x0303030303030303ull;
   u64 *dst = (u64 *)(void *)q->dst;
   const u32 dstep = q->dstep;
   for (int j = 0; j < q->h + hy; j++) {
     u64 v0, v1, u0 = 0, u1 = 0;
+    /* the pixels one to the right (hx): the line's a byte on, and the
+       pixel after them from the word it is in */
     if (al)
       v0 = src[0], v1 = src[1];
     else if (!c) {
-      u64 x1 = src[a1];
-      v0 = funnel(src[a0], x1, s0), v1 = funnel(x1, src[a2], s0);
-      if (hx) {
-        u64 y1 = src[b1];
-        u0 = funnel(src[b0], y1, s1), u1 = funnel(y1, src[b2], s1);
-      }
-    } else { /* Cb, then Cr a word on */
-      v0 = funnel(src[a0], src[a1], s0), v1 = funnel(src[a0 + 1], src[a1 + 1], s0);
+      u64 x1 = src[a1], x2 = src[a2];
+      v0 = funnel(src[a0], x1, s0), v1 = funnel(x1, x2, s0);
       if (hx)
-        u0 = funnel(src[b0], src[b1], s1), u1 = funnel(src[b0 + 1], src[b1 + 1], s1);
+        u0 = v0 >> 8 | v1 << 56, u1 = v1 >> 8 | (x2 >> s0) << 56;
+    } else { /* Cb, then Cr a word on */
+      u64 x1 = src[a1], y1 = src[a1 + 1];
+      v0 = funnel(src[a0], x1, s0), v1 = funnel(src[a0 + 1], y1, s0);
+      if (hx)
+        u0 = v0 >> 8 | (x1 >> s0) << 56, u1 = v1 >> 8 | (y1 >> s0) << 56;
     }
     src += adv;
-    if (hy && !j) {
-      pa0 = v0, pa1 = v1, pb0 = u0, pb1 = u1;
+    u64 h0 = 0, h1 = 0, l0 = 0, l1 = 0;
+    if (mode == 3) {
+      h0 = ((v0 & hi) >> 2) + ((u0 & hi) >> 2), l0 = (v0 & lo) + (u0 & lo);
+      h1 = ((v1 & hi) >> 2) + ((u1 & hi) >> 2), l1 = (v1 & lo) + (u1 & lo);
+    }
+    if (hy && !j) { /* the first line only for the next */
+      pa0 = mode == 3 ? h0 : v0, pa1 = mode == 3 ? h1 : v1, pb0 = l0, pb1 = l1;
       continue;
     }
     u64 r0, r1;
@@ -665,10 +669,14 @@ static inline __attribute__((always_inline)) void predict_mode(const struct req 
       r0 = avg2(v0, u0), r1 = avg2(v1, u1);
     else if (mode == 2)
       r0 = avg2(pa0, v0), r1 = avg2(pa1, v1);
-    else
-      r0 = avg4(pa0, pb0, v0, u0), r1 = avg4(pa1, pb1, v1, u1);
-    if (hy)
-      pa0 = v0, pa1 = v1, pb0 = u0, pb1 = u1;
+    else {
+      const u64 two = 0x0202020202020202ull;
+      r0 = pa0 + h0 + (((pb0 + l0 + two) >> 2) & lo), r1 = pa1 + h1 + (((pb1 + l1 + two) >> 2) & lo);
+    }
+    if (mode == 2)
+      pa0 = v0, pa1 = v1;
+    else if (mode == 3)
+      pa0 = h0, pa1 = h1, pb0 = l0, pb1 = l1;
     if (avg)
       r0 = avg2(dst[0], r0), r1 = avg2(dst[1], r1);
     dst[0] = r0, dst[1] = r1;
@@ -699,6 +707,31 @@ static void predict(const struct req *q, int avg) {
 static void dma_done(int ch) {
   while (mx_dma_busy(ch))
     ;
+}
+
+/* The scratchpad channels' ends without a read of the DMAC (some 45
+   cycles, once a macroblock or more): with D_PCR.CPC set for both,
+   CPCOND0, which BC0T tests, is true when both channels' end status
+   (D_STAT.CIS) is set. A channel's is cleared just before it starts, and
+   set when it ends (slices sets it for both at the start). No interrupt
+   handler takes those bits: the channels' masks are off. A wait here comes
+   long after a start (the uncached stores that cleared and started it are
+   out on the bus by then); right after one, dma_done reads the channel.
+   The put waits for fromSPR only (not for the tiles asked for since): CPC
+   is fromSPR's alone from a fetch's start to the put's. */
+#define SPR_DONE (1u << MX_CH_FROMSPR | 1u << MX_CH_TOSPR)
+static inline int spr_idle(void) {
+  int r;
+  __asm__ volatile(".set push\n.set noreorder\nbc0t 1f\nli %0, 1\nli %0, 0\n1:\n.set pop" : "=r"(r));
+  return r;
+}
+static inline void spr_wait(void) {
+  while (!spr_idle())
+    ;
+}
+static inline void spr_start(u32 ch) {
+  spr_wait();
+  MX_R32(MX_D_STAT) = 1u << ch;
 }
 
 /* The macroblock at (col, row) into the next item: from the directions in
@@ -760,19 +793,20 @@ static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded)
     emit(&ch, q0[1].at, 8);
     it->copy = 1;
     sadr = SPR_MB(k);
-    dma_done(MX_CH_FROMSPR);
+    spr_wait();
   }
   /* the last REF a REFE (UCAB: written, never read) */
   *ch.tag = (ch.pend & ~(7ull << 28)) | (u64)MX_TAG_REFE << 28;
   PROF(u32 ty = m->type - 1; mx_mpeg_prof.predicted[ty]++;
        mx_mpeg_prof.refs[ty] += ch.n; mx_mpeg_prof.ref_qw[ty] += ch.qw);
-  dma_done(MX_CH_TOSPR);
+  spr_start(MX_CH_TOSPR);
   MX_DMA_REG(MX_CH_TOSPR, SADR) = sadr;
   MX_DMA_REG(MX_CH_TOSPR, QWC) = 0;
   /* no sync.l: uncached and UCAB stores go out on the bus in order, the
      tags before the registers */
   MX_DMA_REG(MX_CH_TOSPR, TADR) = p->tags_pa + k * TAGS_MAX * 16u;
   MX_DMA_REG(MX_CH_TOSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
+  MX_R32(MX_D_PCR) = p->pcr | 1u << MX_CH_FROMSPR;
   p->fetching = (u8)k;
   return it;
 }
@@ -833,30 +867,33 @@ typedef u8 u8x16 __attribute__((vector_size(16)));
    another added to the prediction. BDEC's 384 samples are Y, Cb, Cr; the
    macroblock's Y, then Cb's and Cr's lines side by side: sixteen at a time
    in the EE's 128-bit registers (the bytes widened to 16 bits, added, kept
-   within 0 .. 255, packed again). */
-static void blocks(const void *block, void *mb, int intra) {
-  const s16x8 *b = (const s16x8 *)block;
-  u8x16 *d = (u8x16 *)mb;
+   within 0 .. 255, packed again). A line: BDEC's sixteen samples lo, hi
+   (added to d's pixels unless intra) to d. */
+static inline __attribute__((always_inline)) void line(s16x8 lo, s16x8 hi, u8x16 *d, int intra) {
   const u8x16 zero = {0};
-  const s16x8 max = {255, 255, 255, 255, 255, 255, 255, 255};
-  for (u32 i = 0; i < 24; i++) {
-    /* Y's line i, or chroma line i - 16: Cb's and Cr's */
-    s16x8 lo = i < 16 ? b[i * 2] : b[16 + i], hi = i < 16 ? b[i * 2 + 1] : b[24 + i];
-    u32 j = i < 16 ? i : i + 1; /* chroma after its tag */
-    if (!intra) {
-      u8x16 px = d[j];
-      lo += (s16x8)__builtin_shufflevector(px, zero, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
-      hi += (s16x8)__builtin_shufflevector(px, zero, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30,
-                                           15, 31);
-    }
-    lo &= lo > (s16x8){0};
-    hi &= hi > (s16x8){0};
-    s16x8 ml = lo > max, mh = hi > max;
-    lo = (lo & ~ml) | (max & ml);
-    hi = (hi & ~mh) | (max & mh);
-    d[j] = __builtin_shufflevector((u8x16)lo, (u8x16)hi, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26,
-                                   28, 30);
+  const s16x8 max = {255, 255, 255, 255, 255, 255, 255, 255}, min = {0};
+  if (!intra) {
+    u8x16 px = *d;
+    lo += (s16x8)__builtin_shufflevector(px, zero, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+    hi += (s16x8)__builtin_shufflevector(px, zero, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15,
+                                         31);
   }
+  lo = __builtin_elementwise_min(__builtin_elementwise_max(lo, min), max);
+  hi = __builtin_elementwise_min(__builtin_elementwise_max(hi, min), max);
+  *d = __builtin_shufflevector((u8x16)lo, (u8x16)hi, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28,
+                               30);
+}
+static inline __attribute__((always_inline)) void blocks_(const s16x8 *b, u8x16 *d, int intra) {
+  for (u32 i = 0; i < 16; i++) /* Y's lines */
+    line(b[i * 2], b[i * 2 + 1], &d[i], intra);
+  for (u32 i = 0; i < 8; i++) /* Cb's and Cr's, after the chroma's tag */
+    line(b[32 + i], b[40 + i], &d[17 + i], intra);
+}
+static void blocks(const void *block, void *mb, int intra) {
+  if (intra)
+    blocks_((const s16x8 *)block, (u8x16 *)mb, 1);
+  else
+    blocks_((const s16x8 *)block, (u8x16 *)mb, 0);
 }
 
 /* Item k's macroblock to its place in the picture: Y and the chroma by one
@@ -867,12 +904,13 @@ static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
   t[0] = mx_dmatag(MX_TAG_CNT, 16, (mx_paddr){p->cur_pa + mx_vpic_y(m->mbw, m->mbh, col, row * 16)}, 0);
   t[MB_C / 8] = /* after Y: in front of the chroma */
       mx_dmatag(MX_TAG_END, 8, (mx_paddr){p->cur_pa + mx_vpic_c(m->mbw, m->mbh, col, row * 8)}, 0);
-  dma_done(MX_CH_FROMSPR);
+  spr_start(MX_CH_FROMSPR);
   /* no sync.l: the tags and pixels are in the scratchpad, written before the
      registers' uncached stores leave for the bus */
   MX_DMA_REG(MX_CH_FROMSPR, SADR) = SPR_OUT(k);
   MX_DMA_REG(MX_CH_FROMSPR, QWC) = 0;
   MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
+  MX_R32(MX_D_PCR) = p->pcr | SPR_DONE;
 }
 
 /* The slices of a picture, macroblock by macroblock. Returns MX_MPEG_MORE,
@@ -891,6 +929,27 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
   p.from_pa[1] = m->frames_pa + m->ref[1] * fbytes;
   p.tags = MX_UCAB((u64 *)(void *)(m->frames + MX_MPEG_FRAMES * fbytes));
   p.tags_pa = m->frames_pa + MX_MPEG_FRAMES * fbytes;
+  /* both channels' end status set: a quadword each way where it is not
+     (mx_dma_init, another user cleared it), before the tags are written */
+  dma_done(MX_CH_TOSPR);
+  dma_done(MX_CH_FROMSPR);
+  u32 ended = MX_R32(MX_D_STAT);
+  if (!(ended >> MX_CH_FROMSPR & 1)) {
+    MX_DMA_REG(MX_CH_FROMSPR, MADR) = p.tags_pa;
+    MX_DMA_REG(MX_CH_FROMSPR, SADR) = SPR_SPARE;
+    MX_DMA_REG(MX_CH_FROMSPR, QWC) = 1;
+    MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_STR;
+    dma_done(MX_CH_FROMSPR);
+  }
+  if (!(ended >> MX_CH_TOSPR & 1)) {
+    MX_DMA_REG(MX_CH_TOSPR, MADR) = p.tags_pa;
+    MX_DMA_REG(MX_CH_TOSPR, SADR) = SPR_SPARE;
+    MX_DMA_REG(MX_CH_TOSPR, QWC) = 1;
+    MX_DMA_REG(MX_CH_TOSPR, CHCR) = MX_CHCR_STR;
+    dma_done(MX_CH_TOSPR);
+  }
+  p.pcr = MX_R32(MX_D_PCR) & ~SPR_DONE;
+  MX_R32(MX_D_PCR) = p.pcr | SPR_DONE;
   for (u32 i = 0; i < 2 * TAGS_MAX; i++)
     p.tags[i * 2 + 1] = 0; /* the tags' upper halves, never written again */
   for (int s = 0; s < 2; s++)
@@ -995,28 +1054,33 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
       if (coded) {
         u32 fl = (t & MB_INTRA ? MX_IPU_BDEC_INTRA | (dc_reset ? MX_IPU_BDEC_DCR : 0) : 0) |
                  (dct_field ? MX_IPU_BDEC_FIELD : 0);
-        mx_ipu_bdec_start(p.valid ? p.used : 0, p.qsc, fl, SPR(SPR_BLOCK(p.slot)));
+        mx_ipu_bdec_spr(p.valid ? p.used : 0, p.qsc, fl, SPR_BLOCK(p.slot));
         p.valid = 0, p.used = 0;
       }
       finish(&p, p.slot ^ 1u);
       PROF(u32 t2 = mx_count(); pf->predict[ty] += t2 - t1);
       if (coded) {
-        int got = mx_ipu_wait();
+        int got = mx_ipu_bdec_wait();
         while (got == MX_IPU_STARVED) {
           if (!more(&p.d)) {
             p.starved = 1;
             break;
           }
-          got = mx_ipu_wait();
+          got = mx_ipu_bdec_wait();
         }
         if (p.starved)
           break;
-        if (got != 1 || MX_GET(IPU_CTRL_ECD, mx_ipu_status())) {
+        if (got != 1) {
           it->live = 0; /* its blocks are not there */
           p.bad = 1;
           break;
         }
         PROF(pf->wait[ty] += mx_count() - t2);
+        /* the stream's next 32 bits where BDEC left it, from IPU_TOP: no
+           FDEC for them (when they are not all there yet, the next look's) */
+        u64 top = MX_R64(MX_IPU_TOP);
+        if (!(top >> 63))
+          p.w = (u32)top, p.used = 0, p.valid = 1;
       }
       dc_reset = !(t & MB_INTRA);
       /* after a frame-predicted macroblock in a B picture one passed over
@@ -1054,6 +1118,7 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
   /* nothing left on its way (a picture cut off is decoded again) */
   dma_done(MX_CH_TOSPR);
   dma_done(MX_CH_FROMSPR);
+  MX_R32(MX_D_PCR) = p.pcr;
   return p.starved ? MX_MPEG_MORE : MX_MPEG_PICTURE;
 }
 

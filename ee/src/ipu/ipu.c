@@ -287,6 +287,35 @@ void mx_ipu_bdec_start(u32 fb, u32 qsc, u32 flags, void *out) {
   CMD(BDEC, (flags & 0x0E000000u) | (qsc & 31) << 16 | (fb & 63));
 }
 
+void mx_ipu_bdec_spr(u32 fb, u32 qsc, u32 flags, u32 spr) {
+  cur.mbq = cur.total = MX_IPU_MB_RAW16;
+  MX_DMA_REG(MX_CH_FROMIPU, MADR) = (spr & 0x3FF0u) | 0x80000000u;
+  MX_DMA_REG(MX_CH_FROMIPU, QWC) = MX_IPU_MB_RAW16;
+  /* no sync.l: the scratchpad is no memory the EE may still be writing */
+  MX_DMA_REG(MX_CH_FROMIPU, CHCR) = MX_CHCR_NORMAL | MX_CHCR_TO_MEM | MX_CHCR_STR;
+  CMD(BDEC, (flags & 0x0E000000u) | (qsc & 31) << 16 | (fb & 63));
+}
+
+int mx_ipu_bdec_wait(void) {
+  /* mostly: the command has ended without an error and fromIPU has taken
+     its last quadwords, or does within cycles; else as mx_ipu_wait */
+  for (int i = 0; i < 2000; i++) {
+    u32 c = MX_R32(MX_IPU_CTRL);
+    if (c & MX_BIT(IPU_CTRL_BUSY))
+      continue;
+    if (MX_GET(IPU_CTRL_ECD, c))
+      break;
+    for (int j = 0; j < 64; j++)
+      if (!mx_dma_busy(MX_CH_FROMIPU)) {
+        cur.total = 0;
+        return 1;
+      }
+    break;
+  }
+  int r = finish();
+  return r == 1 && MX_GET(IPU_CTRL_ECD, MX_R32(MX_IPU_CTRL)) ? 0 : r;
+}
+
 int mx_ipu_bdec(u32 fb, u32 qsc, u32 flags, void *out) {
   mx_ipu_bdec_start(fb, qsc, flags, out);
   return finish();

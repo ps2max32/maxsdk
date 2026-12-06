@@ -157,6 +157,14 @@ int mx_ipu_bdec(u32 fb, u32 qsc, u32 flags, void *out);
 /* The same without waiting: the caller works while the IPU decodes, then
    mx_ipu_wait gives mx_ipu_bdec's value. */
 void mx_ipu_bdec_start(u32 fb, u32 qsc, u32 flags, void *out);
+/* The same for a decoder that waits for every macroblock (in direct mode,
+   mx_ipu_direct): out is the scratchpad at offset spr (16-byte aligned),
+   and mx_ipu_bdec_wait waits for it with a read of IPU_CTRL and one of
+   fromIPU's CHCR where mx_ipu_wait reads several registers (some 45 cycles
+   each): 1 (written, no ECD), 0 (ECD), or MX_IPU_STARVED (call it again
+   once there is more input). */
+void mx_ipu_bdec_spr(u32 fb, u32 qsc, u32 flags, u32 spr);
+int mx_ipu_bdec_wait(void);
 
 /* CSC: mbs macroblocks RAW8 at raw8 to RGB32 or RGB16 (flags: MX_IPU_RGB16,
    MX_IPU_DITHER) at out; at most 1023 at once as RGB32, 2047 as RGB16.

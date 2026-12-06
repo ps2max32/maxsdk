@@ -180,6 +180,21 @@ only the parser and the residual block change.
      stores before the registers' uncached ones (the R5900 keeps those in order on the bus;
      the 480 pictures' checksum is the same with and without it): 53.2 ms. 1080p24 P/B
      58.9 -> 53.2 ms a picture (the same build: 59.2 -> 53.2), 640 x 384 6.15 -> 5.46.
+   - **Fewer register reads, leaner means** (2026-12-06): a read of a DMAC or IPU register
+     costs some 45 cycles (the profile: one D_STAT read a macroblock, without waiting, took
+     that much), and a macroblock read up to ten. The scratchpad channels' ends come from
+     CPCOND0 (`bc0t`, D_PCR.CPC set for them; their CIS bits cleared before each start; the
+     put waits for fromSPR alone), BDEC writes to the scratchpad by `mx_ipu_bdec_spr` and is
+     waited for with one IPU_CTRL and one CHCR read (`mx_ipu_bdec_wait`), and the stream's
+     next 32 bits after a BDEC come from IPU_TOP without an FDEC. The half-pixel means: the
+     pixels one to the right shifted out of the words already loaded, and for mode 3 each
+     line's two sums (upper six bits, lower two) made once and kept for the next line.
+     `blocks` as a loop for Y and one for the chroma (no select a line). The picture is the
+     same (480 pictures' checksum): 53.2 -> 51.5 (means) -> 51.0 (blocks) -> 50.4 (CPCOND0)
+     -> 49.7 (IPU_TOP) -> 48.6 ms (BDEC wait); 640 x 384 5.46 -> 5.15.
+     Where a 1080 picture's time goes now (profile and the profile build): I pictures are
+     the IPU's (about 6 us a macroblock at this clip's 20 Mbit/s: 50 ms a picture, the EE
+     waits half of it); B pictures the EE's: means ~17 ms, requests ~9, the headers ~10.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
 5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
 
