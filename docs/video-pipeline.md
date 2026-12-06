@@ -41,7 +41,7 @@ less but shares the scratchpad and the bus (the pipelined prediction, 91.6 -> 90
 
 | Block | In | Out | Units it can run on |
 |---|---|---|---|
-| parse (per codec) | bit stream | commands, residual sources | EE (with the IPU's VDEC/FDEC for MPEG-1/2) |
+| parse (per codec) | bit stream | commands, residual sources | EE (the bits by the IPU's FDEC for MPEG-1/2, the header codes decoded from them on the EE) |
 | residual | coefficients or the IPU's bit stream | residual | IPU BDEC (MPEG-1/2); VU0 or VU1 IDCT (others, as SMS did on VU0) |
 | predict + reconstruct | commands, references, residual | macroblock | EE (MMI) for pictures that are references; VU1 for pictures that are only shown |
 | store | macroblock | picture in memory | DMA (fromSPR) |
@@ -92,7 +92,7 @@ pictures go at 620 MB/s): frames stored as planes per strip would need 3 packets
 
 - **I pictures**: as now, IDEC on the IPU (23.6 ms), shown through the IPU's RGB16; or BDEC
   into a frame in columns and shown by the GS like the others (IDEC's CSC is then not needed).
-- **P pictures** (references): EE parses (IPU VDEC/BDEC) and predicts into the scratchpad,
+- **P pictures** (references): EE parses (IPU FDEC/BDEC) and predicts into the scratchpad,
   DMA stores; shown later by the show block.
 - **B pictures** (two of three, never references): the EE parses and drives BDEC only, and
   builds a VIF chain per macroblock: the reference blocks by REF tags, one a column (UNPACK V4-8U),
@@ -165,6 +165,21 @@ only the parser and the residual block change.
      are fetched straight into the macroblock in the scratchpad, no pixel work. In the clip a
      P picture has 4014 of 7316 such macroblocks, a B picture 3300 of 8160. P pixels 20.2 ->
      11.8 ms, B 29.5 -> 23.4; 1080p24 P/B 62.4 -> 58.9 ms a picture, 640 x 384 6.69 -> 6.15.
+   - **The header codes on the EE, the hot code within the I-cache** (2026-12-06):
+     macroblock_address_increment, macroblock_type and motion_code are decoded from FDEC's
+     32-bit word by EE tables (VDEC's, ISO 13818-2 B.1-B.4, B.10) instead of a VDEC command
+     each, and the slice's end is looked for in the same word: a command for 32 bits instead
+     of one a code. Measured with the profile build B "rest" 11.3 -> 8.5 ms, P 3.0 -> 0.5. In
+     the normal build that was lost at first (59.2 -> 60.3 ms): the slice loop was inlined
+     into `mx_mpeg_picture` with its cold code, the FDEC poll inlined at every read, and the
+     hot code (slices, issue, finish, vector) spanned 19.8 KB, more than the 16 KB I-cache.
+     `slices` on its own and the refill out of line: 11.8 KB, 55.9 ms. Then a block at whole
+     columns and pixels across (o 0, no hx) in a bidirectional or field macroblock is read
+     as its tile's words without the funnel shift (54.7 ms), and no `sync.l` before a DMA
+     start: the put's tags and pixels are in the scratchpad, the fetch's tags go out as UCAB
+     stores before the registers' uncached ones (the R5900 keeps those in order on the bus;
+     the 480 pictures' checksum is the same with and without it): 53.2 ms. 1080p24 P/B
+     58.9 -> 53.2 ms a picture (the same build: 59.2 -> 53.2), 640 x 384 6.15 -> 5.46.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
 5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
 

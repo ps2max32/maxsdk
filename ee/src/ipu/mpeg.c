@@ -372,7 +372,7 @@ struct pb {
   u32 ycol, ccol;         /* bytes a column */
 };
 
-/* FDEC or VDEC, looked at: they end within cycles unless the stream's
+/* FDEC, looked at: they end within cycles unless the stream's
    transfer has to go on. Returns what was decoded. */
 static u32 quick(struct pb *p, u32 cmd) {
   MX_R32(MX_IPU_CMD) = cmd;
@@ -391,45 +391,121 @@ static u32 quick(struct pb *p, u32 cmd) {
   }
 }
 #define FDEC(fb) ((u32)MX_IPU_FDEC << 28 | (fb))
-#define VDEC(tbl, fb) ((u32)MX_IPU_VDEC << 28 | (u32)(tbl) << 26 | (fb))
 
+/* The stream's next 32 bits, those taken passed over: rarely (a macroblock's
+   header is mostly in one word), so not inlined */
+static __attribute__((noinline)) void refill(struct pb *p) {
+  p->w = quick(p, FDEC(p->valid ? p->used : p->used & 63));
+  p->used = 0;
+  p->valid = 1;
+}
+/* The stream from here, at the top of a word: n bits (up to 32) of it
+   at least, none taken. FDEC gives 32 bits at a time; the short codes of
+   the macroblocks' headers are decoded from them on the EE, VDEC's tables
+   (ISO 13818-2, B.1-B.4, B.10) as the EE's, a command for 32 bits instead
+   of one a code. */
+static inline u32 look(struct pb *p, u32 n) {
+  if (!p->valid || p->used + n > 32)
+    refill(p);
+  return p->w << p->used;
+}
 /* n bits of the stream (1 .. 16) */
 static inline u32 bits(struct pb *p, u32 n) {
-  if (!p->valid || p->used + n > 32) {
-    p->w = quick(p, FDEC(p->valid ? p->used : p->used & 63));
-    p->used = 0;
-    p->valid = 1;
-  }
-  u32 v = (p->w << p->used) >> (32 - n);
+  u32 v = look(p, n) >> (32 - n);
   p->used += n;
   return v;
 }
-/* the next 32 bits, none taken */
-static inline u32 peek(struct pb *p) {
-  if (!p->valid || p->used) {
-    p->w = quick(p, FDEC(p->used));
-    p->used = 0;
-    p->valid = 1;
-  }
-  return p->w;
+
+/* The tables: an entry is the code's length << 8 | its value (VDEC's
+   value), 0 for none. Codes of up to 5 bits by their 5 bits; the longer
+   ones, which start with 0000, by 11 bits. */
+static const u16 mbai5[32] = {
+  0x000, 0x000, 0x507, 0x506, 0x405, 0x405, 0x404, 0x404, 0x303, 0x303, 0x303, 0x303,
+  0x302, 0x302, 0x302, 0x302, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101,
+  0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101,
+};
+static const u16 mbai11[128] = {
+  0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0xb23, 0x000, 0x000, 0x000,
+  0x000, 0x000, 0x000, 0xb22, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+  0xb21, 0xb20, 0xb1f, 0xb1e, 0xb1d, 0xb1c, 0xb1b, 0xb1a, 0xb19, 0xb18, 0xb17, 0xb16,
+  0xa15, 0xa15, 0xa14, 0xa14, 0xa13, 0xa13, 0xa12, 0xa12, 0xa11, 0xa11, 0xa10, 0xa10,
+  0x80f, 0x80f, 0x80f, 0x80f, 0x80f, 0x80f, 0x80f, 0x80f, 0x80e, 0x80e, 0x80e, 0x80e,
+  0x80e, 0x80e, 0x80e, 0x80e, 0x80d, 0x80d, 0x80d, 0x80d, 0x80d, 0x80d, 0x80d, 0x80d,
+  0x80c, 0x80c, 0x80c, 0x80c, 0x80c, 0x80c, 0x80c, 0x80c, 0x80b, 0x80b, 0x80b, 0x80b,
+  0x80b, 0x80b, 0x80b, 0x80b, 0x80a, 0x80a, 0x80a, 0x80a, 0x80a, 0x80a, 0x80a, 0x80a,
+  0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709, 0x709,
+  0x709, 0x709, 0x709, 0x709, 0x708, 0x708, 0x708, 0x708, 0x708, 0x708, 0x708, 0x708,
+  0x708, 0x708, 0x708, 0x708, 0x708, 0x708, 0x708, 0x708,
+};
+static const u16 mbt_p[64] = {
+  0x000, 0x611, 0x512, 0x512, 0x51a, 0x51a, 0x501, 0x501, 0x308, 0x308, 0x308, 0x308,
+  0x308, 0x308, 0x308, 0x308, 0x202, 0x202, 0x202, 0x202, 0x202, 0x202, 0x202, 0x202,
+  0x202, 0x202, 0x202, 0x202, 0x202, 0x202, 0x202, 0x202, 0x10a, 0x10a, 0x10a, 0x10a,
+  0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a,
+  0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a, 0x10a,
+  0x10a, 0x10a, 0x10a, 0x10a,
+};
+static const u16 mbt_b[64] = {
+  0x000, 0x611, 0x616, 0x61a, 0x51e, 0x51e, 0x501, 0x501, 0x408, 0x408, 0x408, 0x408,
+  0x40a, 0x40a, 0x40a, 0x40a, 0x304, 0x304, 0x304, 0x304, 0x304, 0x304, 0x304, 0x304,
+  0x306, 0x306, 0x306, 0x306, 0x306, 0x306, 0x306, 0x306, 0x20c, 0x20c, 0x20c, 0x20c,
+  0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c, 0x20c,
+  0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e, 0x20e,
+  0x20e, 0x20e, 0x20e, 0x20e,
+};
+static const u16 mot5[32] = {
+  0x000, 0x000, 0x503, 0x5fd, 0x402, 0x402, 0x4fe, 0x4fe, 0x301, 0x301, 0x301, 0x301,
+  0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
+  0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
+};
+static const u16 mot11[128] = {
+  0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+  0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+  0xb10, 0xbf0, 0xb0f, 0xbf1, 0xb0e, 0xbf2, 0xb0d, 0xbf3, 0xb0c, 0xbf4, 0xb0b, 0xbf5,
+  0xa0a, 0xa0a, 0xaf6, 0xaf6, 0xa09, 0xa09, 0xaf7, 0xaf7, 0xa08, 0xa08, 0xaf8, 0xaf8,
+  0x807, 0x807, 0x807, 0x807, 0x807, 0x807, 0x807, 0x807, 0x8f9, 0x8f9, 0x8f9, 0x8f9,
+  0x8f9, 0x8f9, 0x8f9, 0x8f9, 0x806, 0x806, 0x806, 0x806, 0x806, 0x806, 0x806, 0x806,
+  0x8fa, 0x8fa, 0x8fa, 0x8fa, 0x8fa, 0x8fa, 0x8fa, 0x8fa, 0x805, 0x805, 0x805, 0x805,
+  0x805, 0x805, 0x805, 0x805, 0x8fb, 0x8fb, 0x8fb, 0x8fb, 0x8fb, 0x8fb, 0x8fb, 0x8fb,
+  0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704, 0x704,
+  0x704, 0x704, 0x704, 0x704, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc,
+  0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc, 0x7fc,
+};
+
+/* a code: its value, taken; 0 for none (nothing taken) */
+static inline u32 code(struct pb *p, u32 e) {
+  p->used += e >> 8;
+  return e & 0xFF;
 }
-/* a code of one of VDEC's tables: 0 for none */
-static inline u32 vlc(struct pb *p, u32 tbl) {
-  u32 v = quick(p, VDEC(tbl, p->used));
-  p->used = 0;
-  p->valid = 0;
-  return v;
+static inline u32 mbai(struct pb *p) {
+  u32 x = look(p, 11);
+  u32 v = code(p, x >= 0x10000000u ? mbai5[x >> 27] : mbai11[x >> 21]);
+  return v == 0x22 && p->m->mpeg2 ? 0 : v; /* macroblock_stuffing: MPEG-1's only */
+}
+static inline u32 mbtype(struct pb *p) {
+  u32 x = look(p, 6), t = p->m->type;
+  if (t == MX_MPEG_B)
+    return code(p, mbt_b[x >> 26]);
+  if (t == MX_MPEG_P)
+    return code(p, mbt_p[x >> 26]);
+  return code(p, x >> 31 ? 0x101u : x >> 30 ? 0x211u : 0); /* I: 1 intra, 01 intra + quant */
+}
+/* motion_code: 0x100 | code (as s8): 0 only for none */
+static inline u32 motion(struct pb *p) {
+  u32 x = look(p, 11), e = x >= 0x10000000u ? mot5[x >> 27] : mot11[x >> 21];
+  p->used += e >> 8;
+  return e ? 0x100u | (e & 0xFF) : 0;
 }
 
 /* motion_vector's component: the code, its residual, the new vector from
    its predictor (ISO 13818-2, 7.6.3.1) */
 static int vector(struct pb *p, int pred, u32 f_code) {
-  u32 v = vlc(p, MX_IPU_VLC_MOTION);
+  u32 v = motion(p);
   if (!v) {
     p->bad = 1;
     return pred;
   }
-  int code = (s16)v, r_size = (int)f_code - 1, delta = code;
+  int code = (s8)v, r_size = (int)f_code - 1, delta = code;
   if (code && r_size > 0) {
     int a = code < 0 ? -code : code;
     delta = ((a - 1) << r_size) + (int)bits(p, (u32)r_size) + 1;
@@ -541,9 +617,11 @@ static inline u64 funnel(u64 lo, u64 hi, u32 sh) { return (lo >> sh) | ((hi << 1
    column's line and the next column's (nl quadwords on); the block's
    pixels are funnel-shifted out of aligned words, the same words and shifts
    on every line, the means taken in 64-bit registers, eight pixels at a
-   time. dst: Y's line, or Cb's then Cr's, a quadword. */
+   time. dst: Y's line, or Cb's then Cr's, a quadword. al: a block at
+   whole columns and pixels across (o 0, no hx): a line is its tile's first
+   two words as they are, Y's or Cb's and Cr's alike. */
 static inline __attribute__((always_inline)) void predict_mode(const struct req *q, int avg, int mode,
-                                                               int c) {
+                                                               int c, int al) {
   const int hx = mode & 1, hy = mode >> 1;
   u32 o = q->o, next = q->next;
   /* word k of a line (0, 1 of its column, then the next column's; a last
@@ -561,7 +639,9 @@ static inline __attribute__((always_inline)) void predict_mode(const struct req 
   const u32 dstep = q->dstep;
   for (int j = 0; j < q->h + hy; j++) {
     u64 v0, v1, u0 = 0, u1 = 0;
-    if (!c) {
+    if (al)
+      v0 = src[0], v1 = src[1];
+    else if (!c) {
       u64 x1 = src[a1];
       v0 = funnel(src[a0], x1, s0), v1 = funnel(x1, src[a2], s0);
       if (hx) {
@@ -599,10 +679,12 @@ static inline __attribute__((always_inline)) void predict_mode(const struct req 
 static void predict(const struct req *q, int avg) {
 #define PRED(mode)                                                                                     \
   case mode:                                                                                           \
-    if (q->c)                                                                                          \
-      predict_mode(q, avg, mode, 1);                                                                   \
+    if (!(mode & 1) && !q->o)                                                                          \
+      predict_mode(q, avg, mode, 0, 1);                                                                \
+    else if (q->c)                                                                                     \
+      predict_mode(q, avg, mode, 1, 0);                                                                \
     else                                                                                               \
-      predict_mode(q, avg, mode, 0);                                                                   \
+      predict_mode(q, avg, mode, 0, 0);                                                                \
     break;
   switch (q->mode) {
     PRED(0)
@@ -687,8 +769,9 @@ static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded)
   dma_done(MX_CH_TOSPR);
   MX_DMA_REG(MX_CH_TOSPR, SADR) = sadr;
   MX_DMA_REG(MX_CH_TOSPR, QWC) = 0;
+  /* no sync.l: uncached and UCAB stores go out on the bus in order, the
+     tags before the registers */
   MX_DMA_REG(MX_CH_TOSPR, TADR) = p->tags_pa + k * TAGS_MAX * 16u;
-  mx_sync();
   MX_DMA_REG(MX_CH_TOSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
   p->fetching = (u8)k;
   return it;
@@ -785,15 +868,19 @@ static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
   t[MB_C / 8] = /* after Y: in front of the chroma */
       mx_dmatag(MX_TAG_END, 8, (mx_paddr){p->cur_pa + mx_vpic_c(m->mbw, m->mbh, col, row * 8)}, 0);
   dma_done(MX_CH_FROMSPR);
+  /* no sync.l: the tags and pixels are in the scratchpad, written before the
+     registers' uncached stores leave for the bus */
   MX_DMA_REG(MX_CH_FROMSPR, SADR) = SPR_OUT(k);
   MX_DMA_REG(MX_CH_FROMSPR, QWC) = 0;
-  mx_sync();
   MX_DMA_REG(MX_CH_FROMSPR, CHCR) = MX_CHCR_CHAIN | MX_CHCR_STR;
 }
 
 /* The slices of a picture, macroblock by macroblock. Returns MX_MPEG_MORE,
-   or MX_MPEG_PICTURE with *pos after it and m->errors, m->decoded set. */
-static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur) {
+   or MX_MPEG_PICTURE with *pos after it and m->errors, m->decoded set. Not
+   inlined: the hot code (this loop, issue, finish, vector) is to stay
+   together and within the 16 KB I-cache, without mx_mpeg_picture's cold
+   code between it (docs/video-pipeline.md). */
+static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur) {
   struct pb p = {.m = m, .d = {buf, *pos >> 4, 0, size >> 4}, .slot = 1, .fetching = 0xFF};
   p.cur = frame(m, cur);
   p.from[0] = frame(m, m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]);
@@ -831,7 +918,7 @@ static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur)
     while (!p.bad && !p.starved) {
       /* the address: macroblocks passed over come from the reference */
       u32 inc = 0, v;
-      while ((v = vlc(&p, MX_IPU_VLC_MBAI) & 0xFFFF) >= 0x22)
+      while ((v = mbai(&p)) >= 0x22)
         if (v == 0x23)
           inc += 33; /* macroblock_escape; 0x22: MPEG-1's stuffing */
       if (!v || p.starved) {
@@ -861,7 +948,7 @@ static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur)
         break;
       }
       u32 col = addr % m->mbw, r = addr / m->mbw;
-      u32 t = vlc(&p, MX_IPU_VLC_MBT) & 0x1F;
+      u32 t = mbtype(&p) & 0x1F;
       if (!t) {
         p.bad = !p.starved;
         break;
@@ -937,7 +1024,7 @@ static int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur)
       addr++;
       m->decoded++;
       /* the slice's end: 23 zero bits and more before the next start code */
-      if (peek(&p) >> 9 == 0)
+      if (look(&p, 23) >> 9 == 0)
         break;
     }
     if (p.starved)
