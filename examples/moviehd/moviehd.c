@@ -255,6 +255,8 @@ int main(int argc, char **argv) {
               pf->predicted[t] ? pf->refs[t] * 10 / pf->predicted[t] % 10 : 0, (u32)(pf->ref_qw[t] / n),
               us(vif / n));
     mx_printf("prof %c: issue %u us, put %u us\n", "IPB"[t], us(pf->issue_t[t] / n), us(pf->put_t[t] / n));
+    mx_printf("prof %c: copies: %u blocks, %u macroblocks (%u without blocks) a picture\n", "IPB"[t],
+              pf->copy_blocks[t] / n, pf->copy_mbs[t] / n, pf->copy_plain[t] / n);
   }
 #endif
   if (in->sound)

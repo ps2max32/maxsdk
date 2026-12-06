@@ -143,8 +143,28 @@ only the parser and the residual block change.
    front of Y and of the chroma) instead of two transfers: B `issue` 17 -> 10.3 ms (370
    cycles a macroblock), puts 5.5 -> 2.3; 1080p24 P/B 68.0 -> 62.4 ms a picture, 640 x 384
    7.36 -> 6.69 ms. `issue` will build VIF chains for VU1 next, so it was left there.
-3. **Predict + reconstruct on VU1** (half pixel, both directions, the residual), against the
-   EE's results bit for bit.
+3. **Predict + reconstruct on VU1**: dropped (2026-12-06), before it was built. VU1 cannot
+   write bytes to memory: its results come back only by toSPR while it is stopped (3.1
+   cycles/qw), as two pixels a lane (a 32-bit lane holds 24 bits exactly), packed by the EE
+   (PPACH, PPACB): about 300 EE cycles a macroblock. The B picture cannot go to the GS
+   straight either (no GS memory left; it is shown only after the picture before). And VU1 is
+   no faster at the pixels: unaligned lanes cost 2-4 MR32s a vector, the rounding ITOF/FTOI;
+   about 1000 VU1 cycles a macroblock reckoned, 28 ms a B picture, with the VIF slowing it
+   down beside. So the prediction stays on the EE, made cheaper there:
+   - **128-bit MMI is not faster than the 64-bit code** (measured, 2026-12-06): a version
+     with QFSRV (MTSAB once a pass, the half pixel to the right in a second pass) and the means
+     on 16 bytes took 69.0 ms a 1080 picture against 62.4. MMI's 128-bit operations issue in
+     pipe 1 only, the 64-bit ALU operations in both: byte arithmetic on 16 bytes costs the
+     same; the QFSRV saves the funnel shift, the second pass costs more. Also: inlining the
+     prediction for avg as a constant made `finish` 17 KB (I-cache 16 KB): 82 ms. LLVM builds
+     `<2 x i64>` shuffles <0,2>/<1,3> out of 64-bit loads and shifts, not PCPYLD/PCPYUD (asm
+     then); and its MachinePipeliner crashed on a loop with a 128-bit asm result (fixed in
+     LLVM, 7a757455f55a).
+   - **Copies by DMA**: a macroblock of one direction, frame predicted, at whole pixels and
+     whole columns (Y o 0, chroma o 0) is the reference's lines as they are: its Y and chroma
+     are fetched straight into the macroblock in the scratchpad, no pixel work. In the clip a
+     P picture has 4014 of 7316 such macroblocks, a B picture 3300 of 8160. P pixels 20.2 ->
+     11.8 ms, B 29.5 -> 23.4; 1080p24 P/B 62.4 -> 58.9 ms a picture, 640 x 384 6.69 -> 6.15.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
 5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
 

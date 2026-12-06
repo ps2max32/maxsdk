@@ -339,12 +339,14 @@ struct req {
   u8 *dst;
   const u8 *spr;
   u8 c, o, next, h, adv, mode, dstep;
+  u32 at; /* its tile's first column (physical) */
 };
 
 /* A macroblock on its way: issued (its tiles and blocks asked for), then
    finished */
 struct item {
   u8 live, intra, coded, dirs; /* dirs: the directions whose tiles were asked for */
+  u8 copy;                     /* the prediction fetched into the macroblock as it is */
   u16 col, row;
   u8 n[2];          /* blocks of each direction */
   struct req q[2][4];
@@ -522,6 +524,7 @@ block(const struct pb *p, struct chain *ch, struct req *q, int s, int c, int x, 
   q->adv = (u8)(step * 2), q->mode = (u8)(hx | hy << 1), q->dstep = (u8)(dstride / 8);
   u32 col = c ? p->ccol : p->ycol;
   u32 at = (c ? p->cbase[s] : p->ybase[s]) + c0 * col + l0 * 16u;
+  q->at = at;
   emit(ch, at, nl);
   if (nc > 1)
     emit(ch, at + col, nl);
@@ -631,7 +634,7 @@ static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded)
   u32 k = p->slot ^ 1u;
   p->slot = (u8)k;
   struct item *it = &p->it[k];
-  it->live = 1, it->intra = (u8)intra, it->coded = (u8)coded, it->dirs = 0;
+  it->live = 1, it->intra = (u8)intra, it->coded = (u8)coded, it->dirs = 0, it->copy = 0;
   it->col = (u16)col, it->row = (u16)row;
   if (intra)
     return it;
@@ -662,12 +665,27 @@ static struct item *issue_(struct pb *p, u32 col, u32 row, int intra, int coded)
   }
   if (!it->dirs)
     return it;
+  /* One direction, frame prediction, whole pixels at whole columns: the
+     prediction is the reference's Y lines and chroma lines as they are,
+     fetched into the macroblock itself (a quadword between them where the
+     put's tag goes), once its put before is done */
+  u32 sadr = SPR_TILES(k);
+  const struct req *q0 = it->q[it->dirs >> 1];
+  if (it->dirs != 3 && !p->field && !(q0[0].o | q0[0].mode | q0[1].o | q0[1].mode)) {
+    ch.tag = tags, ch.pend = 0;
+    emit(&ch, q0[0].at, 16);
+    emit(&ch, q0[0].at, 1);
+    emit(&ch, q0[1].at, 8);
+    it->copy = 1;
+    sadr = SPR_MB(k);
+    dma_done(MX_CH_FROMSPR);
+  }
   /* the last REF a REFE (UCAB: written, never read) */
   *ch.tag = (ch.pend & ~(7ull << 28)) | (u64)MX_TAG_REFE << 28;
   PROF(u32 ty = m->type - 1; mx_mpeg_prof.predicted[ty]++;
        mx_mpeg_prof.refs[ty] += ch.n; mx_mpeg_prof.ref_qw[ty] += ch.qw);
   dma_done(MX_CH_TOSPR);
-  MX_DMA_REG(MX_CH_TOSPR, SADR) = SPR_TILES(k);
+  MX_DMA_REG(MX_CH_TOSPR, SADR) = sadr;
   MX_DMA_REG(MX_CH_TOSPR, QWC) = 0;
   MX_DMA_REG(MX_CH_TOSPR, TADR) = p->tags_pa + k * TAGS_MAX * 16u;
   mx_sync();
@@ -693,8 +711,19 @@ static void finish(struct pb *p, u32 k) {
       p->fetching = 0xFF;
     }
     PROF(u32 t1 = mx_count(); mx_mpeg_prof.fetch[ty] += t1 - t0);
+    PROF({
+      int all = it->dirs != 3;
+      for (int s = 0; s < 2; s++)
+        for (int i = 0; it->dirs >> s & 1 && i < it->n[s]; i++) {
+          int cp = !it->q[s][i].o && !it->q[s][i].mode;
+          mx_mpeg_prof.copy_blocks[ty] += (u32)cp;
+          all &= cp;
+        }
+      mx_mpeg_prof.copy_mbs[ty] += (u32)all;
+      mx_mpeg_prof.copy_plain[ty] += (u32)(all && !it->coded);
+    });
     int avg = 0;
-    for (int s = 0; s < 2; s++)
+    for (int s = 0; s < 2 && !it->copy; s++)
       if (it->dirs >> s & 1) {
         for (int i = 0; i < it->n[s]; i++) {
           PROF(mx_mpeg_prof.modes[ty][it->q[s][i].mode]++);

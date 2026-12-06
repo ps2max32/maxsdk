@@ -170,6 +170,7 @@ struct mx_mpeg_prof {
   u32 refs[3];      /* the references' DMA pieces (a REF a column of a block's tile) */
   u64 ref_qw[3];    /* and their quadwords */
   u64 issue_t[3], put_t[3]; /* in the prediction: the requests, tiles and chain; the puts */
+  u32 copy_blocks[3], copy_mbs[3], copy_plain[3]; /* blocks at whole columns and pixels (o 0, mode 0); macroblocks of one direction all such; and without blocks */
 };
 extern struct mx_mpeg_prof mx_mpeg_prof;
 #endif
