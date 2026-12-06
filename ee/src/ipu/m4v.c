@@ -1,7 +1,9 @@
 /* MPEG-4 part 2 video (ISO 14496-2) in <mx/mpeg.h>: the Simple and
    Advanced Simple Profile as Xvid and ffmpeg write them by default, without
    quarter pixels, global motion compensation (S-VOPs are skipped),
-   interlace, data partitioning and video packets (resync markers).
+   interlace and data partitioning. Video packets (resync markers: ffmpeg's
+   encoder writes one a thread) are read: the predictions do not reach
+   into the macroblocks of the packets before.
 
    The EE reads a VOP's macroblocks: their types and vectors, their blocks'
    coefficients (intra DC and AC predicted, inverse quantized). The blocks
@@ -162,6 +164,8 @@ struct m4v {
   u8 iq[64], nq[64]; /* the matrices, natural order */
   /* the VOP: its header read by mx__m4v_headers */
   int type, rounding, dc_thr, q, fcode_f, fcode_b;
+  int resync, mbn_bits; /* video packets may come; their macroblock number's bits */
+  int start;            /* the video packet's first macroblock */
   u32 hdr_pos, hdr_bits; /* the VOP's start code; its macroblocks this many bits after it */
   int time_base, last_time_base, last_nonb, pp_time, pb_time;
   int err;
@@ -359,8 +363,7 @@ static int vol(struct m4v *v, struct mx_mpeg *m, struct bs *b) {
     return 5; /* quarter pixels */
   if (!get(b, 1))
     return 6; /* complexity estimation */
-  if (!get(b, 1))
-    ; /* resync markers may be there: Xvid writes none (a VOP with one fails) */
+  v->resync = !get(b, 1); /* resync markers may be there (video packets) */
   if (get(b, 1))
     return 7; /* data partitioned */
   if (verid != 1) {
@@ -375,6 +378,9 @@ static int vol(struct m4v *v, struct mx_mpeg *m, struct bs *b) {
     return 11;
   v->mbw = (v->width + 15) >> 4;
   v->mbh = (v->height + 15) >> 4;
+  v->mbn_bits = 1;
+  while ((u32)(v->mbw * v->mbh - 1) >> v->mbn_bits)
+    v->mbn_bits++;
   m->width = (u16)v->width, m->height = (u16)v->height;
   m->mbw = (u16)v->mbw, m->mbh = (u16)v->mbh;
   m->rate_num = res, m->rate_den = fixed ? fixed : 1;
@@ -535,6 +541,11 @@ static int coefs(struct bs *b, const struct rl *r, const u8 *scan, s16 *blk, int
 
 static inline int rdiv(int a, int b) { return (a > 0 ? a + (b >> 1) : a - (b >> 1)) / b; }
 
+/* macroblock (mx, my) is in the picture and in this video packet */
+static inline int in_packet(const struct m4v *v, int mx, int my) {
+  return mx >= 0 && my >= 0 && mx < v->mbw && my * v->mbw + mx >= v->start;
+}
+
 /* where block (bx, by) of a plane is in its ring */
 static inline int at_l(const struct m4v *v, int bx, int by) { return ((by + 1) & 3) * v->lw + bx + 1; }
 static inline int at_c(const struct m4v *v, int bx, int by) { return ((by + 1) & 1) * v->cw + bx + 1; }
@@ -556,6 +567,13 @@ static int intra_block(struct m4v *v, struct bs *b, int x, int y, int n, int cod
     at = at_c(v, bx, by), left = at - 1, above = at_c(v, bx, by - 1), top_left = above - 1;
   s16 *dv = v->dcv[plane];
   int a = dv[left], bb = dv[top_left], c = dv[above];
+  int lok = 1, tok = 1;
+  if (v->start) { /* a video packet: the macroblocks before it are not there */
+    int lx = n == 1 || n == 3 ? x : x - 1, ty = n == 2 || n == 3 ? y : y - 1;
+    lok = in_packet(v, lx, y), tok = in_packet(v, x, ty);
+    a = lok ? a : 1024, c = tok ? c : 1024;
+    bb = in_packet(v, lx, ty) ? bb : 1024;
+  }
   int top = (a - bb < 0 ? bb - a : a - bb) < (bb - c < 0 ? c - bb : bb - c); /* else left */
   int i = 0;
   if (dc_vlc) {
@@ -592,7 +610,7 @@ static int intra_block(struct m4v *v, struct bs *b, int x, int y, int n, int cod
   dv[at] = (s16)(dc < 0 ? 0 : dc > 2047 ? 2047 : dc);
   /* AC: the first row or column from the block above or on the left */
   s16(*av)[16] = v->acv[plane];
-  if (ac_pred) {
+  if (ac_pred && (top ? tok : lok)) {
     int same = n < 4 && (top ? (n >> 1) : (n & 1)); /* within this macroblock */
     int nx = top ? x : x - 1, ny = top ? y - 1 : y;
     int nq = !same && nx >= 0 && ny >= 0 ? v->qs[ny * v->mbw + nx] : v->q;
@@ -704,6 +722,23 @@ static void pred_mv(struct m4v *v, int x, int y, int k, int *px, int *py) {
   static const int off[4] = {2, 1, 1, -1};
   int at = at_mv(v, x, y, k);
   const s16 *a = v->mvs[at - 1];
+  if (v->start) {
+    /* in a video packet: a candidate not there is 0; two not there: the
+       third; none there: 0 */
+    const s16 *bb = v->mvs[at - v->gw], *c = v->mvs[at - v->gw + off[k]];
+    int va = k & 1 || in_packet(v, x - 1, y), vb = k & 2 || in_packet(v, x, y - 1);
+    int vc = k >= 2 || in_packet(v, x + 1, y - 1), nv = va + vb + vc;
+    if (nv == 1) {
+      const s16 *one = va ? a : vb ? bb : c;
+      *px = one[0], *py = one[1];
+    } else if (!nv) {
+      *px = *py = 0;
+    } else {
+      *px = mid3(va ? a[0] : 0, vb ? bb[0] : 0, vc ? c[0] : 0);
+      *py = mid3(va ? a[1] : 0, vb ? bb[1] : 0, vc ? c[1] : 0);
+    }
+    return;
+  }
   if (y == 0 && k < 2) {
     *px = x == 0 && k == 0 ? 0 : a[0];
     *py = x == 0 && k == 0 ? 0 : a[1];
@@ -738,6 +773,56 @@ static int intra_mb(struct m4v *v, struct bs *b, struct rec *r, int x, int y, in
       return -1;
   r->kind = MB_INTRA;
   return 63;
+}
+
+/* A video packet's header next: the stuffing to the byte's end (0 then
+   1s), then the resync marker's zeros */
+static int at_resync(struct m4v *v, struct bs *b) {
+  int k = 8 - (int)(bitpos(b) & 7);
+  return show(b, k + 16) == ((1u << (k - 1)) - 1) << 16;
+}
+
+/* The resync marker at b: the macroblock its video packet starts with, or
+   -1 (not one of this VOP's markers) */
+static int marker(struct m4v *v, struct bs *b) {
+  int k = 8 - (int)(bitpos(b) & 7), len = 0;
+  skip(b, k);
+  while (len < 32 && !get(b, 1))
+    len++;
+  int f = v->fcode_f > v->fcode_b ? v->fcode_f : v->fcode_b;
+  int want = v->type == T_I ? 16 : v->type == T_P ? v->fcode_f + 15 : (f > 2 ? f : 2) + 15;
+  return len == want ? (int)get(b, v->mbn_bits) : -1;
+}
+
+/* The video packet that starts at macroblock mbi (14496-2 6.2.5.2): its
+   quantizer; the predictions start over. 0 when its marker comes later,
+   or the VOP's end (a B-VOP's macroblocks before it without bits: skipped
+   as in the past P-VOP); -1: not one that fits. */
+static int packet(struct m4v *v, struct bs *b, int mbi) {
+  struct bs ahead = *b;
+  int at = marker(v, &ahead);
+  if (at > mbi || at < 0)
+    return 0;
+  if (at != mbi)
+    return -1;
+  *b = ahead;
+  int q = (int)get(b, 5);
+  if (q)
+    v->q = q;
+  if (get(b, 1)) { /* header_extension_code: the VOP's header again */
+    while (get(b, 1))
+      ;
+    skip(b, 1);
+    skip(b, v->time_bits);
+    skip(b, 1 + 2 + 3);
+    if (v->type != T_I)
+      skip(b, 3);
+    if (v->type == T_B)
+      skip(b, 3);
+  }
+  v->start = mbi;
+  memset(v->last_mv, 0, sizeof v->last_mv);
+  return 0;
 }
 
 /* One macroblock read into r: the blocks with coefficients (in v->blk), or
@@ -1320,6 +1405,7 @@ int mx__m4v_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cu
   if (v->type == T_I)
     v->skip_valid = 0;
   v->wbytes = 0, v->accn = 0, v->acc = 0;
+  v->start = 0;
 
   m->decoded = m->errors = 0;
   u32 mbi0 = 0, broken = 0;
@@ -1335,8 +1421,13 @@ int mx__m4v_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cu
       v->dcv[pl][at] = 1024, memset(v->acv[pl][at], 0, 32);
     }
     for (int x = 0; x < v->mbw; x++) {
-      struct rec *r = &v->recs[y * v->mbw + x];
-      int cbp = broken ? -1 : read_mb(v, &b, r, x, y);
+      int mbi = y * v->mbw + x;
+      struct rec *r = &v->recs[mbi];
+      int cbp = broken ? -1 : 0;
+      if (!broken && v->resync && mbi && at_resync(v, &b) && packet(v, &b, mbi) < 0)
+        cbp = -1;
+      if (cbp >= 0)
+        cbp = read_mb(v, &b, r, x, y);
       if (cbp < 0) {
         /* the rest from the reference as it is */
         if (!broken)
