@@ -3,12 +3,12 @@
 
 /* A movie from a file: MPEG-2 or MPEG-1 video decoded on the IPU
    (<mx/mpeg.h>), alone (.m2v) or in a program stream with sound
-   (<mx/mpegps.h>): LPCM (48 kHz, 16 bits, stereo), or MPEG audio layer II
-   (<mx/mp2.h>: what an .mpg usually has; a seventh of the EE to decode),
-   which plays through <mx/snd.h>'s stream in step with the pictures. Or
-   an AVI: MPEG-4 part 2 (Xvid, DivX, ffmpeg's FMP4), MPEG-1 or MPEG-2
-   video with MP3 (<mx/mp3.h>), MPEG audio layer II or 16-bit PCM (other
-   sound, as AC-3: the pictures alone). docs/video-plan.md,
+   (<mx/mpegps.h>): LPCM (48 kHz, 16 bits, stereo), MPEG audio layer II
+   (<mx/mp2.h>: what an .mpg usually has; a seventh of the EE to decode) or
+   AC-3 (<mx/ac3.h>: a DVD's VOB), which plays through <mx/snd.h>'s stream
+   in step with the pictures. Or an AVI: MPEG-4 part 2 (Xvid, DivX,
+   ffmpeg's FMP4), MPEG-1 or MPEG-2 video with MP3 (<mx/mp3.h>), AC-3, MPEG
+   audio layer II or 16-bit PCM (other sound: the pictures alone). docs/video-plan.md,
    docs/video-pipeline.md.
 
    Make one with ffmpeg:

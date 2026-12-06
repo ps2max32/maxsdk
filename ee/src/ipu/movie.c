@@ -11,6 +11,7 @@
 #include <mx/mx.h>
 #include <mx/movie.h>
 #include <mx/mp2.h>
+#include <mx/ac3.h>
 #include <mx/mp3.h>
 #include <mx/mpegps.h>
 #include <mx/sif.h>
@@ -25,7 +26,7 @@
 #define CHUNKS 4               /* reads the thread may be ahead */
 #define RAW_MAX (READ + 8192)  /* a read and the packet cut off by the one before */
 #define PCM_FRAMES 144000u     /* 3 s of sound waiting */
-#define MPA_MAX 8192u          /* MPEG audio not decoded yet: a frame is 1728 bytes at most */
+#define MPA_MAX 8192u          /* coded sound not decoded yet: a frame is 3840 bytes at most (AC-3) */
 #define ABUF (128u << 10)      /* the sound's bytes from the file, for the sound thread */
 #define SND_SLEEP_US 4000u     /* the sound thread's turn */
 #define HZ 294912000ull        /* the EE's clock, mx_count */
@@ -90,12 +91,14 @@ struct mx_movie {
   u32 rate;           /* its samples a second (0: no sound met yet) */
   struct mx_mp2 mp2;  /* MPEG audio: the decoders, and the stream's bytes before them */
   struct mx_mp3 mp3d;
+  struct mx_ac3 ac3d;
   u8 mp3;             /* bytes that are no frame go to layer III's decoder (an AVI's MP3) */
+  u8 ac3;             /* the coded sound is AC-3 */
   u8 pcm_le, pcm_mono; /* an AVI's PCM: the low byte first, one channel */
   u32 lpcm_rate;
   u8 mpa[MPA_MAX];
   u32 mpa_have;
-  u8 mpa_seen;        /* the file's sound is MPEG audio (else LPCM) */
+  u8 mpa_seen;        /* the file's sound is coded: MPEG audio or AC-3 (else LPCM) */
   u8 want_sound, started;
   u32 step, phase;   /* 16.16 source frames an output frame */
   u32 src;           /* source frames gone into the stream */
@@ -184,18 +187,20 @@ static void get_lpcm(struct mx_movie *m) {
 static void pump(struct mx_movie *m);
 static int start_sound(struct mx_movie *m);
 
-/* MPEG audio, layer II or III by each frame's header: whole frames decoded
-   while there is room for them */
+/* Coded sound: AC-3, or MPEG audio of layer II or III by each frame's
+   header. Whole frames decoded while there is room for them. */
 static void get_mpa(struct mx_movie *m) {
   for (;;) {
     m->mpa_have += take_sound(m, m->mpa + m->mpa_have, MPA_MAX - m->mpa_have);
     u32 at = 0;
     s16 *d;
     for (;;) {
-      d = pcm_room(m, MX_MP2_SAMPLES);
+      d = pcm_room(m, m->ac3 ? MX_AC3_SAMPLES : MX_MP2_SAMPLES);
       u32 got = 0, rate = 0, left = m->mpa_have - at, used = 0;
-      u32 layer = left >= 4 ? mx_mpa_layer(m->mpa + at) : 0;
-      if (d && (layer ? layer == 3 : m->mp3))
+      u32 layer = left >= 4 && !m->ac3 ? mx_mpa_layer(m->mpa + at) : 0;
+      if (d && m->ac3)
+        used = mx_ac3_decode(&m->ac3d, m->mpa + at, left, d, &got, &rate);
+      else if (d && (layer ? layer == 3 : m->mp3))
         used = mx_mp3_decode(&m->mp3d, m->mpa + at, left, d, &got, &rate);
       else if (d)
         used = mx_mp2_decode(&m->mp2, m->mpa + at, left, d, &got, &rate);
@@ -206,7 +211,7 @@ static void get_mpa(struct mx_movie *m) {
         m->pcm_wr += got;
         m->rate = rate;
       }
-      /* a frame is 3.4 ms: mxsnd holds a tenth of a second. The sound starts
+      /* a frame is 3.4 ms at most: mxsnd holds a tenth of a second. The sound starts
          as soon as it is asked for, not after all that waits is decoded
          (3 s of it took the first second of an AVI's sound away) */
       if (!m->started && m->start_req && m->rate)
@@ -390,10 +395,13 @@ static int fill(struct mx_movie *m, int wait) {
           m->a_pts = p.pts, m->a_pts_set = 1;
         m->lpcm_seen = 1;
         put_sound(m, p.data, p.bytes & ~3u);
-      } else if (r == MX_PS_MPA && p.stream == 0 && !m->lpcm_seen) {
+      } else if ((r == MX_PS_MPA || r == MX_PS_AC3) && p.stream == 0 && !m->lpcm_seen &&
+                 (!m->mpa_seen || m->ac3 == (r == MX_PS_AC3))) {
+        /* the first kind met: a DVD's AC-3 (its first stream), or MPEG audio */
         if (p.has_pts && !m->a_pts_set)
           m->a_pts = p.pts, m->a_pts_set = 1;
         m->mpa_seen = 1;
+        m->ac3 = r == MX_PS_AC3;
         put_sound(m, p.data, p.bytes);
       }
     }
@@ -575,9 +583,10 @@ static int avi_start(struct mx_movie *m) {
   memcpy(m->es, a->extra, a->extra_bytes);
   m->have = a->extra_bytes;
   mx_dcache_writeback(m->es, m->have + 64);
-  if (a->astream != 0xFF && (a->a_format == 0x55 || a->a_format == 0x50)) {
+  if (a->astream != 0xFF && (a->a_format == 0x55 || a->a_format == 0x50 || a->a_format == 0x2000)) {
     m->mpa_seen = 1;
     m->mp3 = a->a_format == 0x55;
+    m->ac3 = a->a_format == 0x2000;
   } else if (a->astream != 0xFF && a->a_format == 1 && a->a_bits == 16 && a->a_channels && a->a_channels <= 2 &&
              a->a_rate) {
     m->lpcm_seen = 1;
@@ -765,6 +774,7 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   m->mpa_have = 0;
   mx_mp2_init(&m->mp2);
   mx_mp3_init(&m->mp3d);
+  mx_ac3_init(&m->ac3d);
   m->step = 65536;
   m->v_pts_set = m->a_pts_set = 0;
   if (m->is_avi) { /* from a chunk's start; times as from the file's start (a seek sets its own) */

@@ -105,6 +105,11 @@ int mx_ps_next(const u8 *buf, u32 size, u32 *pos, struct mx_ps_packet *p) {
         p->rate = f >> 4 & 1 ? 96000 : 48000;
         p->channels = (u8)((f & 7) + 1);
         d += 7;
+      } else if (sub >= 0x80 && sub <= 0x87 && d + 4 <= end) {
+        /* AC-3: frames that start in the packet, the first one's place (2) */
+        kind = MX_PS_AC3;
+        p->stream = (u8)(sub & 7);
+        d += 4;
       }
     }
     p->data = buf + d;

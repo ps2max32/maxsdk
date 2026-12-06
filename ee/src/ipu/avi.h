@@ -13,7 +13,8 @@ struct avi {
   u32 frames;            /* the video's pictures */
   u32 width, height;
   u8 vstream, astream;   /* the chunks' stream numbers (0xFF: no sound) */
-  u16 a_format;          /* WAVEFORMATEX's tag: 0x55 MP3, 0x50 MPEG audio, 1 PCM */
+  u16 a_format;          /* WAVEFORMATEX's tag (an extensible one's from its SubFormat):
+                            0x55 MP3, 0x50 MPEG audio, 0x2000 AC-3, 1 PCM */
   u16 a_channels, a_bits, a_align;
   u32 a_rate;            /* samples a second */
   u32 a_scale, a_srate, a_size; /* the sound's strh: chunks (a_size 0) or bytes / a_size, times scale / rate */

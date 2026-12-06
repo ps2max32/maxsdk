@@ -7,7 +7,9 @@
 
    Sound: LPCM as on a DVD (private stream 1, substreams 0xA0 .. 0xA7):
    16-bit samples, the high byte first, channels interleaved. MPEG audio
-   packets are named (MX_PS_MPA) and not decoded here.
+   and AC-3 packets (a DVD's: private stream 1, substreams 0x80 .. 0x87)
+   are named (MX_PS_MPA, MX_PS_AC3) and not decoded here (<mx/mp2.h>,
+   <mx/mp3.h>, <mx/ac3.h>).
 
    Make one with ffmpeg: -c:v mpeg2video -g 1 -bf 0 -c:a pcm_s16be -ar 48000 -ac 2 -f vob
    (with -muxrate above the video's rate, e.g. 40000000). */
@@ -19,8 +21,9 @@ enum {
   MX_PS_VIDEO = 1, /* a video stream's bytes (stream 0xE0 .. 0xEF) */
   MX_PS_LPCM = 2,  /* samples */
   MX_PS_MPA = 3,   /* MPEG audio (stream 0xC0 .. 0xDF) */
-  MX_PS_OTHER = 4, /* anything else with a payload (AC-3, subpictures, private stream 2) */
+  MX_PS_OTHER = 4, /* anything else with a payload (subpictures, private stream 2) */
   MX_PS_END = 5,   /* the program end code */
+  MX_PS_AC3 = 6,   /* AC-3 frames (stream: the substream's low 3 bits) */
 };
 
 struct mx_ps_packet {

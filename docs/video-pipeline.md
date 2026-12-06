@@ -294,9 +294,36 @@ burst of reads (the first update reads 200 KiB) overflowed the sound's ring whil
 no room (VBR at 48 kHz fills the 3 s): the last second was missing.
 
 Open: an n-VOP that is not after a packed B (a repeated picture) and an empty video chunk (a
-dropped frame) give no picture, so the pictures run ahead of the sound by one; AC-3 and other
-sound (an AVI of a film often has AC-3: it plays without sound); MS MPEG-4 (DIV3) and H.264 are
-refused at the open.
+dropped frame) give no picture, so the pictures run ahead of the sound by one; MS MPEG-4 (DIV3)
+and H.264 are refused at the open.
+
+## AC-3 (`<mx/ac3.h>`, 2026-12-06)
+
+`ee/src/audio/ac3.c`: AC-3 (ATSC A/52) from mono to 5.1, at 32, 44.1 and 48 kHz, in floating
+point but for the bit allocation (integers, as the standard has it). Coupling, rematrixing, short
+blocks, delta bit allocation, dynamic range control (applied, as ffmpeg does by default). Mixed to
+stereo as A/52 7.8 (Lo/Ro, the frame's centre and surround levels, the LFE left out, scaled so the
+sum is 1) before the inverse transform, which is linear: per output one transform of the channels
+in long blocks and one of those in short blocks, and the overlap kept mixed; exact, unlike mixing
+the overlap afterwards. The tables (`ac3_tab.h`) are the standard's as numbers from ffmpeg's data
+files; the window and twiddles are computed. The transform is a DCT-IV through a complex FFT of a
+quarter of the samples. Not E-AC-3.
+
+Against ffmpeg (its float decoder, dither flags cleared with `tools/ac3-nodither.c` so neither adds
+noise): within 1 of 32768 over all 18640 frames of the Big Buck Bunny surround AVI's 5.1 track and
+over ffmpeg-encoded stereo and mono, but for one frame: ffmpeg starts with `downmixed = 1` and
+"upmixes" the overlap at the first block with short and long blocks side by side even when it
+did not mix, which zeroes C, Ls and Rs's overlap there (frame 639; ffmpeg's error). On the
+SCPH-70004: 3.3 ms a 32 ms frame of 5.1 at 448 kbit/s (a tenth of the EE), 2.2 ms a frame of
+stereo at 44.1 kHz. `tests/ps2/ac3.c` (fixtures from `tools/mpeg-fixtures.sh`).
+
+In `<mx/movie.h>`: AC-3 in an AVI (format 0x2000, also inside WAVE_FORMAT_EXTENSIBLE, as ffmpeg
+writes 5.1) and in a program stream (private stream 1, substreams 0x80-0x87: a DVD's VOB;
+`MX_PS_AC3`). Played on the SCPH-70004, 40 s each: Xvid 640x360 + the film's AC-3 5.1 in an
+AVI, MPEG-2 640x352 + AC-3 in a VOB: no picture lost, sound 0-12 ms from the picture at the end, no
+jumps; a seek to 25 s in each lands and plays on in step. The film itself (1920x1080 FMP4, 12
+Mbit/s) plays with its sound but not in real time: 102 ms a picture, so 815 of 2037 pictures in
+30 s and the sound jumps to keep up.
 
 ## Found on the way
 

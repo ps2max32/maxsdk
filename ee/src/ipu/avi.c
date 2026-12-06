@@ -72,6 +72,8 @@ static void strl(struct avi *a, const u8 *p, u32 n, u32 stream, u32 *vcomp) {
     a->astream = (u8)stream;
     a->a_scale = scale, a->a_srate = rate, a->a_size = le32(strh + 44);
     a->a_format = (u16)le16(strf);
+    if (a->a_format == 0xFFFE && fn >= 40) /* WAVE_FORMAT_EXTENSIBLE: the tag begins its SubFormat */
+      a->a_format = (u16)le16(strf + 24);
     a->a_channels = (u16)le16(strf + 2);
     a->a_rate = le32(strf + 4);
     a->a_align = (u16)le16(strf + 12);
