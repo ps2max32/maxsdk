@@ -251,13 +251,21 @@ static int skip_slices(const u8 *buf, u32 size, u32 *pos) {
 
 /* ---- P and B pictures: a macroblock a BDEC, the prediction on the EE ---------- */
 
-void mx_mpeg_refs(struct mx_mpeg *m, void *frames) {
+void mx_mpeg_refs(struct mx_mpeg *m, void *frames, u32 n) {
   m->frames = frames;
   m->frames_pa = mx_paddr_of(frames).v;
+  m->nframes = (u8)(n < MX_MPEG_FRAMES ? MX_MPEG_FRAMES : n > 32 ? 32 : n);
   /* written by the DMAC only from here on: nothing of it may stay in the cache */
-  mx_dcache_invalidate(frames, MX_MPEG_REF_BYTES(m->mbw, m->mbh));
-  m->ref[0] = 0, m->ref[1] = 1, m->shown = MX_MPEG_NO_FRAME;
+  mx_dcache_invalidate(frames, MX_MPEG_REF_BYTES(m->mbw, m->mbh, m->nframes));
+  m->ref[0] = 0, m->ref[1] = 1, m->shown = m->decoding = MX_MPEG_NO_FRAME;
   m->nrefs = m->held = 0;
+  m->hold = 0;
+}
+
+void mx_mpeg_hold(struct mx_mpeg *m, const void *pic, int on) {
+  u32 f = (u32)((const u8 *)pic - m->frames) / MX_VPIC_BYTES(m->mbw, m->mbh);
+  if (f < m->nframes)
+    m->hold = on ? m->hold | 1u << f : m->hold & ~(1u << f);
 }
 
 /* A picture is kept in columns (<mx/vpic.h>): a block a prediction reads is
@@ -918,7 +926,8 @@ static void put_mb(struct pb *p, u32 col, u32 row, u32 k) {
    inlined: the hot code (this loop, issue, finish, vector) is to stay
    together and within the 16 KB I-cache, without mx_mpeg_picture's cold
    code between it (docs/video-pipeline.md). */
-static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur) {
+static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, u32 cur,
+                                            int limited, u32 until) {
   struct pb p = {.m = m, .d = {buf, *pos >> 4, 0, size >> 4}, .slot = 1, .fetching = 0xFF};
   p.cur = frame(m, cur);
   p.from[0] = frame(m, m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]);
@@ -927,8 +936,8 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
   p.cur_pa = m->frames_pa + cur * fbytes;
   p.from_pa[0] = m->frames_pa + (m->type == MX_MPEG_B ? m->ref[0] : m->ref[1]) * fbytes;
   p.from_pa[1] = m->frames_pa + m->ref[1] * fbytes;
-  p.tags = MX_UCAB((u64 *)(void *)(m->frames + MX_MPEG_FRAMES * fbytes));
-  p.tags_pa = m->frames_pa + MX_MPEG_FRAMES * fbytes;
+  p.tags = MX_UCAB((u64 *)(void *)(m->frames + m->nframes * fbytes));
+  p.tags_pa = m->frames_pa + m->nframes * fbytes;
   /* both channels' end status set: a quadword each way where it is not
      (mx_dma_init, another user cleared it), before the tags are written */
   dma_done(MX_CH_TOSPR);
@@ -962,7 +971,7 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
   mx_ipu_input(buf + p.d.q0 * 16, n, (*pos & 15) * 8);
   int frame_only = !m->mpeg2 || m->frame_dct; /* no frame_motion_type, no dct_type */
   u32 code = 0x100u | buf[*pos + 3], mbs = (u32)m->mbw * m->mbh;
-  m->decoded = m->errors = 0;
+  int partial = 0;
 
   while (is_slice(code) && !p.starved) {
     u32 row = (code & 0xFF) - 1, addr = row * m->mbw, first = 1;
@@ -1106,6 +1115,10 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
     *pos = at;
     if (!is_slice(code))
       break;
+    if (limited && (s32)(mx_count() - until) >= 0) {
+      partial = 1; /* the rest from this slice on, in the next call */
+      break;
+    }
     /* on from there (the IPU's own place is within a few bytes of it) */
     p.d.q0 = at >> 4;
     n = p.d.endq - p.d.q0;
@@ -1119,17 +1132,19 @@ static __attribute__((noinline)) int slices(struct mx_mpeg *m, const u8 *buf, u3
   dma_done(MX_CH_TOSPR);
   dma_done(MX_CH_FROMSPR);
   MX_R32(MX_D_PCR) = p.pcr;
-  return p.starved ? MX_MPEG_MORE : MX_MPEG_PICTURE;
+  return p.starved ? MX_MPEG_MORE : partial ? MX_MPEG_PARTIAL : MX_MPEG_PICTURE;
 }
 
 /* A picture with mx_mpeg_refs: decoded to Y, Cb, Cr, and the one whose turn
    it is converted to out. */
-static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *out) {
+static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *out, int limited,
+                        u32 until) {
   int b = m->type == MX_MPEG_B;
   /* what is not decoded: field pictures, concealment vectors, other chroma;
      a P picture without its reference, a B picture without both */
-  if (m->type < MX_MPEG_I || m->type > MX_MPEG_B || m->structure != 3 || m->chroma != 1 || m->conceal ||
-      m->nrefs < (b ? 2 : m->type == MX_MPEG_P ? 1 : 0))
+  if (m->decoding == MX_MPEG_NO_FRAME &&
+      (m->type < MX_MPEG_I || m->type > MX_MPEG_B || m->structure != 3 || m->chroma != 1 || m->conceal ||
+       m->nrefs < (b ? 2 : m->type == MX_MPEG_P ? 1 : 0)))
     return skip_slices(buf, size, pos);
 
   for (int n = 0; n < 2; n++)
@@ -1141,24 +1156,34 @@ static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, vo
                     MX_SET(IPU_CTRL_IVF, m->vlc_fmt) | MX_SET(IPU_CTRL_QST, m->q_type) |
                     MX_SET(IPU_CTRL_MP1, !m->mpeg2) | MX_SET(IPU_CTRL_PCT, m->type)));
   /* into a frame that is neither reference nor the picture given out last
-     (the GS may still be reading it: <mx/mbshow.h>); a reference picture
-     then takes the older one's place, which the newer one's predictions no
-     longer need */
-  u32 cur = 0;
-  while (cur == m->ref[0] || cur == m->ref[1] || cur == m->shown)
-    cur++;
+     (the GS may still be reading it: <mx/mbshow.h>) nor held; a reference
+     picture then takes the older one's place, which the newer one's
+     predictions no longer need. A picture begun goes on in its frame. */
+  u32 cur = m->decoding;
+  if (cur == MX_MPEG_NO_FRAME) {
+    for (cur = 0; cur < m->nframes; cur++)
+      if (cur != m->ref[0] && cur != m->ref[1] && cur != m->shown && !(m->hold >> cur & 1))
+        break;
+    if (cur == m->nframes)
+      return MX_MPEG_WAIT;
+    m->decoding = (u8)cur;
+    m->decoded = m->errors = 0;
+  }
   u32 start = *pos;
   mx_ipu_direct(1);
   PROF(u32 ty = m->type - 1; u32 t0 = mx_count());
-  int r = slices(m, buf, size, pos, cur);
+  int r = slices(m, buf, size, pos, cur, limited, until);
   PROF(mx_mpeg_prof.slices[ty] += mx_count() - t0; mx_mpeg_prof.pictures[ty]++);
   mx_ipu_direct(0);
-  if (r == MX_MPEG_MORE) {
+  if (r == MX_MPEG_MORE) { /* from start again (in the same frame) with more of the stream */
     *pos = start;
     mx_ipu_reset();
     m->iq_load[0] = m->iq_load[1] = 1;
     return r;
   }
+  if (r == MX_MPEG_PARTIAL)
+    return r;
+  m->decoding = MX_MPEG_NO_FRAME;
   if (b) {
     PROF(t0 = mx_count());
     show(m, cur, out);
@@ -1180,11 +1205,19 @@ static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, vo
   return had ? MX_MPEG_PICTURE : MX_MPEG_NONE;
 }
 
+int mx_mpeg_picture_until(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *out, u32 until) {
+  if (!m->have_seq)
+    return MX_MPEG_BAD;
+  if (m->frames)
+    return picture_refs(m, buf, size, pos, out, 1, until);
+  return mx_mpeg_picture(m, buf, size, pos, out);
+}
+
 int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *out) {
   if (!m->have_seq)
     return MX_MPEG_BAD;
   if (m->frames)
-    return picture_refs(m, buf, size, pos, out);
+    return picture_refs(m, buf, size, pos, out, 0, 0);
   /* what the IPU alone decodes: an intra frame picture in 4:2:0 without
      concealment vectors, a row of macroblocks within a transfer */
   if (m->type != MX_MPEG_I || m->structure != 3 || m->chroma != 1 || m->conceal || m->mbw > 1023)

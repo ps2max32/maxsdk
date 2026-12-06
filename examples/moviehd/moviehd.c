@@ -20,8 +20,8 @@
    holds two field pictures, one above the other (lines 0 and 544): a field
    is sent into the half that is not on the screen, at any time in the field
    before its own, and shown by DISPFB's DBY from its vblank. Which field
-   number (CSR.FIELD) is the top field is the third argument: top0 (the
-   default) or top1. A field that is late moves the film two fields on, so
+   number (CSR.FIELD) is the top field is an argument after the mode: top0
+   (the default) or top1. A field that is late moves the film two fields on, so
    the order of top and bottom stays.
 
      ffmpeg -i in -vf fps=60,scale=1920:1080,interlace=scan=tff,separatefields \
@@ -33,6 +33,7 @@
 #include <mx/movie.h>
 #include <mx/mx.h>
 #include <mx/video.h>
+#include <mx/vm.h>
 
 /* the largest picture: 1920 x 1088 */
 #define MBW 120u
@@ -65,7 +66,15 @@ int main(int argc, char **argv) {
     MX_TEST_END(1);
     return 1;
   }
-  struct mx_movie *mv = mx_movie_open(path, MX_MOVIE_RGB16);
+  /* after the mode: top0/top1, ahead=N (P and B pictures: N frames more,
+     pictures decoded ahead while one waits for its vblank; 2 by default) */
+  u32 top = 0, ahead = 2;
+  for (int i = 3; i < argc; i++)
+    if (!strcmp(argv[i], "top1"))
+      top = 1;
+    else if (!strncmp(argv[i], "ahead=", 6))
+      ahead = (u32)(argv[i][6] - '0');
+  struct mx_movie *mv = mx_movie_open(path, MX_MOVIE_RGB16 | MX_MOVIE_AHEAD(ahead));
   const struct mx_movie_info *in = mv ? mx_movie_info(mv) : 0;
   if (!mv || in->mbw > MBW || in->mbh > MBH) {
     mx_printf("moviehd: %s: cannot open it, no picture in it, or larger than %u x %u\n", path,
@@ -73,8 +82,15 @@ int main(int argc, char **argv) {
     MX_TEST_END(1);
     return 1;
   }
-  mx_printf("moviehd: %s: %u x %u, %u/%u pictures a second, %s\n", path, in->width, in->height,
-            in->rate_num, in->rate_den, in->sound ? "with sound" : "no sound");
+  mx_printf("moviehd: %s: %u x %u, %u/%u pictures a second, %s, %u frames\n", path, in->width,
+            in->height, in->rate_num, in->rate_den, in->sound ? "with sound" : "no sound",
+            in->frames);
+  {
+    struct mx_vm_stats s;
+    mx_vm_stats(&s);
+    mx_printf("moviehd: VM %u KiB free of %u\n", s.free_frames * (MX_VM_PAGE >> 10),
+              s.frames * (MX_VM_PAGE >> 10));
+  }
 
   /* the mode by name; interlaced in FIELD mode: a field shows every other
      line of the buffer */
@@ -92,7 +108,6 @@ int main(int argc, char **argv) {
   struct mx_video_mode mode = *modes[mi].m;
   /* fields: pictures half the height of an interlaced mode */
   u32 fields = mode.interlace && in->height * 2u <= mode.lines && in->height * 2u + 32u > mode.lines;
-  u32 top = argc > 3 && !strcmp(argv[3], "top1"); /* CSR.FIELD of the top field */
   mode.ffmd = (u8)fields;
   if (mx_gs_init_video(&mode) < 0) {
     mx_printf("moviehd: this console does not give %s (no vblank)\n", modes[mi].name);
@@ -180,7 +195,11 @@ int main(int argc, char **argv) {
       late += mx_gs.vsync - due + 1;
       due = at = mx_gs.vsync + 1;
     }
+    /* until its vblank: the pictures after it decoded ahead, half a
+       millisecond at a time (a slice or two), or asleep */
     for (u32 i = 0; (s32)(mx_gs.vsync - at) < 0; i++) {
+      if (mx_movie_decode_ahead(mv, mx_count() + 147456))
+        continue;
       mx_sleep_us(200);
       if (i % 16 == 15)
         mx_movie_poll(mv);

@@ -16,8 +16,8 @@
    is found out when the movie is opened and decoded with the EE's help, at
    several times the cost (ipu.md: 720 x 576 in 21 ms, 640 x 384 in 12 ms,
    against 5 and 3 ms). It takes four pictures of pinned memory as
-   macroblocks (384 bytes each) and the scratchpad's first 768 bytes while a
-   picture is decoded.
+   macroblocks (384 bytes each; more with MX_MOVIE_AHEAD) and all of the
+   scratchpad while a picture is decoded.
 
    The movie decodes into a buffer of its own; the program puts the picture
    on the screen: mx_movie_chain builds the DMA chain that sends it into a
@@ -58,6 +58,12 @@
 #define MX_MOVIE_RGB16 1u    /* pictures as RGB16 with dither (CT16); else RGB32 (CT32) */
 #define MX_MOVIE_NO_SOUND 2u /* leave the sound of the file */
 #define MX_MOVIE_LOOP 4u     /* at the end, from the start again */
+/* P and B pictures: n (up to 15) frames more than the four, each a picture
+   that can be decoded ahead (mx_movie_decode_ahead); as many as there is
+   memory for, with VM as many as leave 4 MiB of it free (mx_movie_info's
+   frames). A frame is 384 bytes a macroblock: 3.1 MiB at 1920 x 1088,
+   1.4 MiB at 1280 x 720. Two are enough (a third gained nothing at 1080). */
+#define MX_MOVIE_AHEAD(n) ((u32)(n) << 8)
 
 struct mx_movie;
 
@@ -68,6 +74,7 @@ struct mx_movie_info {
   u8 sound;               /* it plays sound */
   u8 rgb16;
   u8 predicted;           /* the stream has P or B pictures */
+  u8 frames;              /* and the frames for them (MX_MOVIE_AHEAD) */
   u32 aspect_w, aspect_h;  /* the picture's shape on the screen, e.g. 16 : 9 (width : height for
                              square pixels): show width x height scaled to it */
   u32 duration_ms;        /* the length from the time stamps of a program stream (0: unknown) */
@@ -145,9 +152,17 @@ int mx_movie_seek(struct mx_movie *m, u32 ms);
 /* The time of the picture given out last, ms from the start. */
 u32 mx_movie_time_ms(const struct mx_movie *m);
 
-/* Decode the next picture now (sleeps for the file if it must). Returns 1,
-   or 0 at the end. */
+/* Give out the next picture: one decoded ahead, or decoded now (sleeps for
+   the file if it must). Returns 1, or 0 at the end. */
 int mx_movie_decode(struct mx_movie *m);
+/* P and B pictures: decode the pictures after it until mx_count() reaches
+   until (stopping between two slices, a millisecond or less later) or the
+   frames are full (MX_MOVIE_AHEAD): while a picture waits for its time,
+   so that the time a fast picture leaves over goes to a slow one (an I
+   picture at 1080 lines takes longer than 1/24 s, P and B pictures less).
+   Returns 1 if it decoded until then; 0 if there is nothing to do now (the
+   frames full, the end, a stream of I pictures): sleep instead. */
+int mx_movie_decode_ahead(struct mx_movie *m, u32 until);
 /* The picture decoded last is on the screen from now: the sound follows
    these calls (it starts with the first). */
 void mx_movie_shown(struct mx_movie *m);

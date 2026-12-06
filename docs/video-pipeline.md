@@ -193,8 +193,30 @@ only the parser and the residual block change.
      same (480 pictures' checksum): 53.2 -> 51.5 (means) -> 51.0 (blocks) -> 50.4 (CPCOND0)
      -> 49.7 (IPU_TOP) -> 48.6 ms (BDEC wait); 640 x 384 5.46 -> 5.15.
      Where a 1080 picture's time goes now (profile and the profile build): I pictures are
-     the IPU's (about 6 us a macroblock at this clip's 20 Mbit/s: 50 ms a picture, the EE
+     the IPU's (about 6 us a macroblock at this clip's 8.6 Mbit/s: 50 ms a picture, the EE
      waits half of it); B pictures the EE's: means ~17 ms, requests ~9, the headers ~10.
+   - **What plays, by size and rate** (2026-12-06, SCPH-90006; Big Buck Bunny 20 s from
+     60 s, 24 a second, `-g 12 -bf 2`, rates held by `-qmin 1 -lmin 118 -mblmin 1`: without
+     them ffmpeg stops near 8.6 Mbit/s, so the clip above, "20M", is 8.6 Mbit/s). A
+     picture's mean in ms, and the vblanks the 480 pictures fell behind with four frames:
+
+     | Size | Mbit/s: mean ms (behind) |
+     |---|---|
+     | 1920 x 1080 | 20: 66.0 (532), 12: 54.4, 8: 48.7, 6: 44.7, 4: 40.5 (242) |
+     | 1440 x 1080 | 15: 48.2, 10: 42.4, 6: 35.6 (125) |
+     | 1280 x 720 | 12: 31.4 (5), 8: 27.3 (0), 3: 19.9 (0) |
+     | 960 x 540, 720 x 480 | 8: 18.2 / 12.2 (0) |
+
+     I pictures take the same at any rate (1080: 49.8 ms, IPU-bound); P and B grow with the
+     rate (1080 at 4 / 8 Mbit/s: P 37.0 / 46.5, B 44.7 / 52.6 ms).
+   - **Decoding ahead** (2026-12-06): `MX_MOVIE_AHEAD(n)`: n frames more (3.1 MiB each at
+     1080), and `mx_movie_decode_ahead` decodes the pictures after the one waiting for its
+     vblank, stopping between slices at a given time (`mx_mpeg_picture_until`,
+     `MX_MPEG_PARTIAL`; `mx_mpeg_hold` keeps the pictures queued). So the mean counts, not
+     the slowest picture. Same picture (480 pictures' checksum). Behind with two frames more:
+     1080 at 4 Mbit/s 242 -> 46-65 vblanks, 6: 78, 8: 112; 1440 x 1080 at 6 Mbit/s 125 -> 9,
+     10: 47. A third frame more gains nothing; a fourth at 1080 leaves too little VM, so
+     the movie takes as many as leave 4 MiB of it free (25 MiB of frames swapped: 30 s).
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
 5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
 

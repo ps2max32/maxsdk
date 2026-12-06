@@ -37,6 +37,8 @@ enum {
   MX_MPEG_END = 2,     /* sequence_end_code */
   MX_MPEG_SKIPPED = 3, /* a picture this decoder does not decode: passed over */
   MX_MPEG_NONE = 4,    /* decoded, and no picture to show yet (mx_mpeg_refs: the order) */
+  MX_MPEG_PARTIAL = 5, /* mx_mpeg_picture_until: stopped between slices at the time given */
+  MX_MPEG_WAIT = 6,    /* every frame is a reference, given out or held: mx_mpeg_hold one off */
   MX_MPEG_BAD = -1,    /* no sequence header before the picture, or a size of 0 */
 };
 
@@ -65,11 +67,14 @@ struct mx_mpeg {
   u8 have_seq, dc_prec, frame_dct, conceal, q_type, vlc_fmt, alt_scan;
   u8 f_code[2][2]; /* [forward, backward][horizontal, vertical] */
   u8 full_pel[2];  /* MPEG-1: vectors in whole pixels */
-  u8 *frames;      /* mx_mpeg_refs: MX_MPEG_FRAMES pictures as macroblocks of Y, Cb, Cr */
+  u8 *frames;      /* mx_mpeg_refs: nframes pictures as macroblocks of Y, Cb, Cr */
   u32 frames_pa;   /* their physical address */
   u8 ref[2], shown; /* the frames of the older and the newer reference picture, and of the
                        picture given out last (MX_MPEG_NO_FRAME: none yet) */
   u8 nrefs;        /* reference pictures decoded (2: both there) */
+  u8 nframes;
+  u8 decoding;     /* the frame of a picture begun (MX_MPEG_NO_FRAME: none) */
+  u32 hold;        /* frames the caller holds (mx_mpeg_hold), a bit each */
   u8 held;         /* the newer reference has not been given out yet */
   u8 iq_load[2];   /* the IPU has not got iq[n] yet */
   u8 iq[2][64];    /* intra, non-intra quantizer matrix (zigzag order) */
@@ -101,9 +106,10 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
 /* P and B pictures too (without this they are skipped): memory for the
    pictures that others are predicted from. After mx_mpeg_headers has found
    the first picture (the sizes come from it):
-     frames   MX_MPEG_REF_BYTES(mbw, mbh) bytes for four pictures, read and
-              written by the DMAC only, through the scratchpad: 64-byte
-              aligned, one physical piece (core or pinned memory)
+     frames   MX_MPEG_REF_BYTES(mbw, mbh, n) bytes for n pictures (n from
+              MX_MPEG_FRAMES to 32), read and written by the DMAC only,
+              through the scratchpad: 64-byte aligned, one physical piece
+              (core or pinned memory)
    The decoder uses all of the scratchpad while it decodes a picture.
    Every picture is then decoded a macroblock a BDEC command, the prediction
    added on the EE, into a frame in columns (<mx/vpic.h>): mx_mpeg_picture gives the pictures in the
@@ -113,14 +119,29 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
    stays in its frame at mx_mpeg_shown for the GS to convert while it
    shows it (<mx/mbshow.h>): the next picture is decoded
    into another frame, so the GS may read it until the one after is given
-   out.
+   out. Four frames are the two references, the picture given out last and
+   the one being decoded; each frame more lets the caller hold one more
+   picture given out (mx_mpeg_hold): pictures decoded ahead of their time,
+   so that a slow one (an I picture at 1080 lines) is made up by faster
+   ones.
    Frame pictures with frame and field prediction; field pictures and dual
    prime are skipped. Several times the IDEC path's time (docs/ipu.md). */
-#define MX_MPEG_FRAMES 4u
+#define MX_MPEG_FRAMES 4u /* the least */
 #define MX_MPEG_NO_FRAME 0xFFu
-#define MX_MPEG_REF_BYTES(mbw, mbh) \
-  (MX_MPEG_FRAMES * (mbw) * (mbh) * 384u + 512u) /* and the prediction's DMA chains */
-void mx_mpeg_refs(struct mx_mpeg *m, void *frames);
+#define MX_MPEG_REF_BYTES(mbw, mbh, n) \
+  ((n) * (mbw) * (mbh) * 384u + 512u) /* and the prediction's DMA chains */
+void mx_mpeg_refs(struct mx_mpeg *m, void *frames, u32 n);
+/* The caller keeps (on) or lets go of a picture given out (a frame as
+   mx_mpeg_shown gave it): the decoder does not decode into a frame held.
+   mx_mpeg_refs lets go of all. */
+void mx_mpeg_hold(struct mx_mpeg *m, const void *pic, int on);
+/* mx_mpeg_picture that stops between two slices once mx_count() has
+   reached until (looked at before each slice but the first):
+   MX_MPEG_PARTIAL, *pos at the next slice; called again (this or
+   mx_mpeg_picture, with nothing read in between) it goes on there. With
+   mx_mpeg_refs only (else as mx_mpeg_picture). MX_MPEG_WAIT: no frame to
+   decode into (all held), nothing done. */
+int mx_mpeg_picture_until(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *out, u32 until);
 /* With mx_mpeg_refs: the frame (<mx/vpic.h>) of the picture given out
    last; 0 before the first. */
 const void *mx_mpeg_shown(const struct mx_mpeg *m);

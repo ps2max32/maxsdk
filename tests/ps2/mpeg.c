@@ -172,7 +172,10 @@ static void stream(const char *name, const u8 *es, u32 es_size, const u8 *yuv, u
    the order of display, and is ffmpeg's within a margin (the two IDCTs'
    differences add up from picture to picture). Every other picture is given
    out without out (mx_mpeg_shown, converted by mx_mpeg_convert), and the
-   frame given out last stays as it is while the next picture is decoded. */
+   frame given out last stays as it is while the next picture is decoded.
+   With ahead, ahead frames more, the pictures decoded a slice a call
+   (mx_mpeg_picture_until with a time that has passed), and the last ahead
+   pictures given out held (mx_mpeg_hold): they stay as they are too. */
 static u32 frame_sum(const struct mx_mpeg *m, const void *mbs) {
   const volatile u32 *p = MX_UNCACHED((const u32 *)mbs); /* the DMAC's: past the cache */
   u32 sum = 0;
@@ -181,9 +184,12 @@ static u32 frame_sum(const struct mx_mpeg *m, const void *mbs) {
   return sum;
 }
 
+#define AHEAD_MAX 2u
 static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *yuv, u32 yuv_size, u32 w,
-                        u32 h) {
-  static u8 frames[MX_MPEG_REF_BYTES(5, 4)] MX_ALIGNED(64) MX_IRQ_BSS;
+                        u32 h, u32 ahead) {
+  static u8 frames[MX_MPEG_REF_BYTES(5, 4, MX_MPEG_FRAMES + AHEAD_MAX)] MX_ALIGNED(64) MX_IRQ_BSS;
+  const void *held[AHEAD_MAX + 1];
+  u32 held_sum[AHEAD_MAX + 1], nheld = 0, partials = 0;
   u32 size = es_size;
   memset(buf, 0, sizeof buf);
   memcpy(buf, es, es_size);
@@ -203,10 +209,14 @@ static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *y
     void *o = shown & 1 ? 0 : out;
     if (r == MX_MPEG_PICTURE) {
       if (!refs)
-        mx_mpeg_refs(&m, frames);
+        mx_mpeg_refs(&m, frames, MX_MPEG_FRAMES + ahead);
       refs = 1;
       types |= 1u << m.type;
-      r = mx_mpeg_picture(&m, buf, size, &pos, o);
+      if (ahead)
+        while ((r = mx_mpeg_picture_until(&m, buf, size, &pos, o, mx_count())) == MX_MPEG_PARTIAL)
+          partials++;
+      else
+        r = mx_mpeg_picture(&m, buf, size, &pos, o);
       errors += m.errors;
       CHECK(r == MX_MPEG_PICTURE || r == MX_MPEG_NONE);
       if (r != MX_MPEG_PICTURE && r != MX_MPEG_NONE)
@@ -218,10 +228,22 @@ static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *y
     }
     if (last) /* the decoder did not write the frame given out before */
       CHECK_EQ(frame_sum(&m, last), last_sum);
+    for (u32 i = 0; i < nheld; i++) /* nor those held */
+      CHECK_EQ(frame_sum(&m, held[i]), held_sum[i]);
     if (r == MX_MPEG_PICTURE) {
       last = mx_mpeg_shown(&m);
       CHECK(last != 0);
       last_sum = frame_sum(&m, last);
+      if (ahead) { /* held, the oldest let go of */
+        mx_mpeg_hold(&m, last, 1);
+        held[nheld] = last, held_sum[nheld++] = last_sum;
+        if (nheld > ahead) {
+          mx_mpeg_hold(&m, held[0], 0);
+          nheld--;
+          for (u32 i = 0; i < nheld; i++)
+            held[i] = held[i + 1], held_sum[i] = held_sum[i + 1];
+        }
+      }
       if (!o)
         mx_mpeg_convert(&m, last, out);
     }
@@ -242,6 +264,10 @@ static void stream_refs(const char *name, const u8 *es, u32 es_size, const u8 *y
   }
   mx_printf("mpeg: %s: %u pictures, difference to ffmpeg's: largest %u, mean %u.%02u; %u errors\n", name,
             shown, worst, shown ? sum / shown / 100 : 0, shown ? sum / shown % 100 : 0, errors);
+  if (ahead) {
+    mx_printf("mpeg: %s: %u frames more, %u stops between slices\n", name, ahead, partials);
+    CHECK(partials > 0);
+  }
   CHECK_EQ(shown * frame_bytes, yuv_size);
   CHECK_EQ(types & 0xE, 0xE); /* I, P and B pictures */
   CHECK_EQ(errors, 0);
@@ -358,9 +384,11 @@ int main(void) {
   more();
   damaged();
   program_stream();
-  stream_refs("d (MPEG-2, I P B)", d_m2v, sizeof d_m2v, d_yuv, sizeof d_yuv, 64, 48);
-  stream_refs("e (MPEG-2, I P B, field prediction)", e_m2v, sizeof e_m2v, e_yuv, sizeof e_yuv, 72, 40);
-  stream_refs("f (MPEG-1, I P B)", f_m1v, sizeof f_m1v, f_yuv, sizeof f_yuv, 64, 48);
+  stream_refs("d (MPEG-2, I P B)", d_m2v, sizeof d_m2v, d_yuv, sizeof d_yuv, 64, 48, 0);
+  stream_refs("e (MPEG-2, I P B, field prediction)", e_m2v, sizeof e_m2v, e_yuv, sizeof e_yuv, 72, 40, 0);
+  stream_refs("f (MPEG-1, I P B)", f_m1v, sizeof f_m1v, f_yuv, sizeof f_yuv, 64, 48, 0);
+  stream_refs("d, ahead", d_m2v, sizeof d_m2v, d_yuv, sizeof d_yuv, 64, 48, AHEAD_MAX);
+  stream_refs("e, ahead", e_m2v, sizeof e_m2v, e_yuv, sizeof e_yuv, 72, 40, 1);
   mx_ipu_exit();
   return t_done("mpeg");
 }
