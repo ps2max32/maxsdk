@@ -220,6 +220,41 @@ only the parser and the residual block change.
 4. **The rings and tasks** (`mx_sched`), MPEG-2's B pictures on them; P pictures on the EE.
 5. MPEG-2 1080p24 measured whole; then the next codec's parser and residual block.
 
+## MPEG-4 part 2 (`ee/src/ipu/m4v.c`, 2026-12-06)
+
+MPEG-4 ASP as Xvid and ffmpeg write it (no quarter pixels, GMC, interlace, data partitioning or
+video packets) goes through `<mx/mpeg.h>` like MPEG-2, with `mx_mpeg_refs`: the same frames, frame
+management, `<mx/mbshow.h>`, decode ahead. A VOP is decoded a band of macroblock rows at a time:
+
+- **EE, reading:** each macroblock's type and vectors (direct mode's from the last P VOP's,
+  scaled by the times), its blocks' coefficients: intra DC and AC predicted, inverse quantized
+  (H.263 or MPEG quantization), a list of the coefficients each block has.
+- **EE, writing:** the blocks as MPEG-2 non-intra macroblocks for the IPU: coded_block_pattern,
+  table B.14's codes in zigzag order (escapes for the rest), into a pinned stream.
+- **IPU, BDEC** with a flat non-intra matrix of 16, `q_scale_type` 1 and scale code 1:
+  (2 QF + sign) 16 / 32 = QF, each coefficient as it is (the DC too). The IPU applies MPEG-2's
+  mismatch control (H.263 quantization has none: an extra 1 at coefficient 63 now and then) and
+  keeps its output within -256 .. 255 (no difference after the prediction is added). The stream
+  must end in a start code after the last macroblock: without one BDEC reads on and starves.
+- **EE, prediction:** `vpred.h`, shared with mpeg.c, with MPEG-4's rounding control (means
+  rounded down), 8 x 8 blocks (4V, direct mode) and vectors outside the picture: the part
+  inside fetched, the rest made from its edge (at the macroblocks' edge, 368 lines for 360, as
+  Xvid and ffmpeg).
+
+Checked against ffmpeg on Big Buck Bunny clips by Xvid (`probe/p45_m4dec.c` writes frames to
+host:, compared on the PC): within 1 on the first I VOP, PSNR 51 dB or more over 20 s with a GOP
+of 240 (IDCT drift; up to 11 off near the GOP's end). Time a VOP on the SCPH-70004 (all 479):
+
+| Clip (Xvid, 2 B VOPs) | I | P | B | mean | 24 a second |
+|---|---|---|---|---|---|
+| 640x360, 1.5 Mbit/s | 57.0 ms | 16.8 | 8.8 | 12.3 ms | yes |
+| 1280x720, 4 Mbit/s | 175 | 54.9 | 29.6 | 40.9 | just (with decode ahead) |
+| 1920x1080, 6 Mbit/s | 338 | 110 | 62.2 | 83.6 | no |
+
+At 720p (with `MX_MPEG_PROF`): I VOPs ~100 ms reading and ~65 writing, P 26 + 11, B 6 + 2.4; the
+bands (prediction beside BDEC) ~20 ms for every type. The EE's reading is the next to make
+faster (the VLCs, I-cache: the reading code and the prediction's alternate).
+
 ## Found on the way
 
 - HLSL compute: a loop inside a loop (also `[unroll]`) after `GetDimensions` breaks clang's

@@ -8,6 +8,8 @@
 #include <mx/string.h>
 #include <mx/vpic.h>
 
+#include "m4v.h"
+
 #ifdef MX_MPEG_PROF
 struct mx_mpeg_prof mx_mpeg_prof;
 #define PROF(x) x
@@ -46,6 +48,8 @@ static u32 next_code(const u8 *b, u32 from, u32 size) {
   return size;
 }
 
+void mx_mpeg_free(struct mx_mpeg *m) { mx__m4v_free(m); }
+
 int mx_mpeg_next_type(const u8 *buf, u32 size, u32 pos) {
   for (;;) {
     pos = next_code(buf, pos, size);
@@ -53,6 +57,8 @@ int mx_mpeg_next_type(const u8 *buf, u32 size, u32 pos) {
       return 0;
     if (buf[pos + 3] == 0x00)
       return buf[pos + 5] >> 3 & 7;
+    if (buf[pos + 3] == 0xB6) /* an MPEG-4 VOP */
+      return mx__m4v_type(buf, pos);
     pos += 4;
   }
 }
@@ -98,6 +104,8 @@ static void get_matrices(struct mx_mpeg *m, struct bits *b, int defaults) {
 }
 
 int mx_mpeg_headers(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos) {
+  if (m->m4 || (!m->have_seq && mx__m4v_is(buf, size, *pos)))
+    return mx__m4v_headers(m, buf, size, pos);
   u32 p = *pos;
   for (;;) {
     p = next_code(buf, p, size);
@@ -273,9 +281,6 @@ void mx_mpeg_hold(struct mx_mpeg *m, const void *pic, int on) {
    take it the same way. */
 static u8 *frame(const struct mx_mpeg *m, u32 f) { return m->frames + f * MX_VPIC_BYTES(m->mbw, m->mbh); }
 
-/* Eight pixels at a time in a 64-bit register: the EE's are that wide */
-/* (a + b + 1) >> 1 of each byte */
-static inline u64 avg2(u64 a, u64 b) { return (a | b) - (((a ^ b) & 0xFEFEFEFEFEFEFEFEull) >> 1); }
 
 /* CSC takes macroblocks as the IPU's RAW8 (Y 16 x 16, Cb 8 x 8, Cr 8 x 8):
    gathered from the columns on the EE, a batch at a time */
@@ -328,19 +333,7 @@ int mx_mpeg_flush(struct mx_mpeg *m, void *out) {
 
 enum { MB_INTRA = 1, MB_PATTERN = 2, MB_BWD = 4, MB_FWD = 8, MB_QUANT = 16 };
 
-/* A block to predict: h lines of Y (c 0, 16 pixels) or of Cb and Cr
-   together (c 1, 8 each) to dst, a line dstep words after the one before;
-   from its tile in the scratchpad (spr): the lines it needs of the
-   reference's columns it touches (one, or two: the second next words on),
-   its first pixel o pixels into the first column, a line adv words after
-   the one before (2 for a frame's lines, 4 for a field's), mode: half a
-   pixel to the right (1), down (2), both (3). */
-struct req {
-  u8 *dst;
-  const u8 *spr;
-  u8 c, o, next, h, adv, mode, dstep;
-  u32 at; /* its tile's first column (physical) */
-};
+#include "vpred.h"
 
 /* A macroblock on its way: issued (its tiles and blocks asked for), then
    finished */
@@ -539,43 +532,9 @@ static void vectors(struct pb *p, int s, int field) {
   }
 }
 
-/* ---- the prediction in the scratchpad ------------------------------------------
-   A picture is never in the EE's cache. The reference lines that a block's
-   prediction reads come by DMA (toSPR: a chain, one REF a column) into a
-   tile in the scratchpad; the macroblock is put together in
-   the scratchpad (the prediction, then BDEC's blocks added) and goes to its
-   picture by DMA (fromSPR). Read through the cache, a prediction missed
-   about 24 cache lines a direction (docs/video-plan.md, V6).
+/* ---- the prediction in the scratchpad (vpred.h) ---------------------------------- */
 
-   It runs one macroblock behind the IPU: a macroblock is issued (its tiles
-   asked for by DMA, its blocks by BDEC), then the one before it is finished
-   (predicted, its blocks added, sent to the picture) while the DMA and the
-   IPU work on the new one. Everything of an item is twice in the
-   scratchpad (SPR_BLOCK, SPR_TILES, SPR_OUT), the two items in turn. */
-#define SPR_BLOCK(k) (0x0000u + (k) * 0x300u) /* BDEC's blocks, 768 bytes */
-#define SPR_TILES(k) (0x0600u + (k) * 0x1B00u) /* both directions' tiles: 3328 bytes at most */
-#define SPR_OUT(k) (0x3C00u + (k) * 0x1A0u)    /* the macroblock put together, as fromSPR's destination chain: a tag, Y; a tag, Cb and Cr line by line */
-#define SPR_MB(k) (SPR_OUT(k) + 16u)            /* its Y */
-#define SPR_SPARE 0x3FF0u                        /* a quadword for nothing */
-#define MB_C 272u /* its chroma, bytes after Y */
-#define SPR(off) ((u8 *)(uintptr_t)(0x70000000u + (off)))
-
-/* An item's toSPR chain being written: a REF a column of a block's tile,
-   each written once the next is known (the last becomes a REFE); the
-   tiles one after the other in the scratchpad from spr */
 #define TAGS_MAX 16 /* 2 directions, 4 blocks, 2 columns */
-struct chain {
-  u64 *tag, pend;
-  u32 spr;
-  PROF(u32 n; u32 qw;)
-};
-
-static inline void emit(struct chain *ch, u32 at, u32 qwc) {
-  if (ch->pend)
-    *ch->tag = ch->pend, ch->tag += 2;
-  ch->pend = mx_dmatag(MX_TAG_REF, qwc, (mx_paddr){at}, 0);
-  PROF({ ch->n++; ch->qw += qwc; });
-}
 
 /* The block of h lines (c: chroma) at (x, y) of a field (lines first +
    y * step of the plane) moved by (dx, dy) half pixels, kept inside the
@@ -610,97 +569,15 @@ block(const struct pb *p, struct chain *ch, struct req *q, int s, int c, int x, 
   return q + 1;
 }
 
-/* The 8 bytes that start sh / 8 bytes into lo, the rest from hi */
-static inline u64 funnel(u64 lo, u64 hi, u32 sh) { return (lo >> sh) | ((hi << 1) << (63 - sh)); }
-
-/* A block for one half-pixel mode and plane (constants where it is
-   inlined): Y (16 pixels a line), or Cb and Cr together (8 each: a line of
-   the tile is Cb's 8 bytes and Cr's). A line of the reference is its
-   column's line and the next column's (nl quadwords on); the block's
-   pixels are funnel-shifted out of aligned words, the same words and shifts
-   on every line, the means taken in 64-bit registers, eight pixels at a
-   time. dst: Y's line, or Cb's then Cr's, a quadword. al: a block at
-   whole columns and pixels across (o 0, no hx): a line is its tile's first
-   two words as they are, Y's or Cb's and Cr's alike. */
-static inline __attribute__((always_inline)) void predict_mode(const struct req *q, int avg, int mode,
-                                                               int c, int al) {
-  const int hx = mode & 1, hy = mode >> 1;
-  u32 o = q->o, next = q->next;
-  /* word k of a line (0, 1 of its column, then the next column's; a last
-     word read but shifted out entirely, when a line ends on a word); for
-     chroma Cb's word (Cr's is the one after) */
-  u32 wy[4] = {0, 1, next, next + 1}, wc[2] = {0, next};
-  const u32 *wo = c ? wc : wy;
-  u32 i0 = o >> 3, s0 = (o & 7) * 8;
-  u32 a0 = wo[i0], a1 = wo[i0 + 1], a2 = c ? 0 : wo[i0 + 2];
-  const u64 *src = (const u64 *)(const void *)q->spr;
-  const u32 adv = q->adv;
-  /* the line before: its pixels (mode 2), or (mode 3) the sums of its
-     pixel and the one to the right, the upper six bits (shifted down) and
-     the lower two apart: (a + b + c + d + 2) >> 2 of each byte from them
-     without a sum leaving its byte, each line's sums made once */
-  u64 pa0 = 0, pa1 = 0, pb0 = 0, pb1 = 0;
-  const u64 hi = 0xFCFCFCFCFCFCFCFCull, lo = 0x0303030303030303ull;
-  u64 *dst = (u64 *)(void *)q->dst;
-  const u32 dstep = q->dstep;
-  for (int j = 0; j < q->h + hy; j++) {
-    u64 v0, v1, u0 = 0, u1 = 0;
-    /* the pixels one to the right (hx): the line's a byte on, and the
-       pixel after them from the word it is in */
-    if (al)
-      v0 = src[0], v1 = src[1];
-    else if (!c) {
-      u64 x1 = src[a1], x2 = src[a2];
-      v0 = funnel(src[a0], x1, s0), v1 = funnel(x1, x2, s0);
-      if (hx)
-        u0 = v0 >> 8 | v1 << 56, u1 = v1 >> 8 | (x2 >> s0) << 56;
-    } else { /* Cb, then Cr a word on */
-      u64 x1 = src[a1], y1 = src[a1 + 1];
-      v0 = funnel(src[a0], x1, s0), v1 = funnel(src[a0 + 1], y1, s0);
-      if (hx)
-        u0 = v0 >> 8 | (x1 >> s0) << 56, u1 = v1 >> 8 | (y1 >> s0) << 56;
-    }
-    src += adv;
-    u64 h0 = 0, h1 = 0, l0 = 0, l1 = 0;
-    if (mode == 3) {
-      h0 = ((v0 & hi) >> 2) + ((u0 & hi) >> 2), l0 = (v0 & lo) + (u0 & lo);
-      h1 = ((v1 & hi) >> 2) + ((u1 & hi) >> 2), l1 = (v1 & lo) + (u1 & lo);
-    }
-    if (hy && !j) { /* the first line only for the next */
-      pa0 = mode == 3 ? h0 : v0, pa1 = mode == 3 ? h1 : v1, pb0 = l0, pb1 = l1;
-      continue;
-    }
-    u64 r0, r1;
-    if (mode == 0)
-      r0 = v0, r1 = v1;
-    else if (mode == 1)
-      r0 = avg2(v0, u0), r1 = avg2(v1, u1);
-    else if (mode == 2)
-      r0 = avg2(pa0, v0), r1 = avg2(pa1, v1);
-    else {
-      const u64 two = 0x0202020202020202ull;
-      r0 = pa0 + h0 + (((pb0 + l0 + two) >> 2) & lo), r1 = pa1 + h1 + (((pb1 + l1 + two) >> 2) & lo);
-    }
-    if (mode == 2)
-      pa0 = v0, pa1 = v1;
-    else if (mode == 3)
-      pa0 = h0, pa1 = h1, pb0 = l0, pb1 = l1;
-    if (avg)
-      r0 = avg2(dst[0], r0), r1 = avg2(dst[1], r1);
-    dst[0] = r0, dst[1] = r1;
-    dst += dstep;
-  }
-}
-
 static void predict(const struct req *q, int avg) {
 #define PRED(mode)                                                                                     \
   case mode:                                                                                           \
     if (!(mode & 1) && !q->o)                                                                          \
-      predict_mode(q, avg, mode, 0, 1);                                                                \
+      predict_mode(q, avg, mode, 0, 1, 0);                                                                \
     else if (q->c)                                                                                     \
-      predict_mode(q, avg, mode, 1, 0);                                                                \
+      predict_mode(q, avg, mode, 1, 0, 0);                                                                \
     else                                                                                               \
-      predict_mode(q, avg, mode, 0, 0);                                                                \
+      predict_mode(q, avg, mode, 0, 0, 0);                                                                \
     break;
   switch (q->mode) {
     PRED(0)
@@ -709,37 +586,6 @@ static void predict(const struct req *q, int avg) {
     PRED(3)
   }
 #undef PRED
-}
-
-/* A DMA of a few microseconds that was just started: looked at, not slept on */
-static void dma_done(int ch) {
-  while (mx_dma_busy(ch))
-    ;
-}
-
-/* The scratchpad channels' ends without a read of the DMAC (some 45
-   cycles, once a macroblock or more): with D_PCR.CPC set for both,
-   CPCOND0, which BC0T tests, is true when both channels' end status
-   (D_STAT.CIS) is set. A channel's is cleared just before it starts, and
-   set when it ends (slices sets it for both at the start). No interrupt
-   handler takes those bits: the channels' masks are off. A wait here comes
-   long after a start (the uncached stores that cleared and started it are
-   out on the bus by then); right after one, dma_done reads the channel.
-   The put waits for fromSPR only (not for the tiles asked for since): CPC
-   is fromSPR's alone from a fetch's start to the put's. */
-#define SPR_DONE (1u << MX_CH_FROMSPR | 1u << MX_CH_TOSPR)
-static inline int spr_idle(void) {
-  int r;
-  __asm__ volatile(".set push\n.set noreorder\nbc0t 1f\nli %0, 1\nli %0, 0\n1:\n.set pop" : "=r"(r));
-  return r;
-}
-static inline void spr_wait(void) {
-  while (!spr_idle())
-    ;
-}
-static inline void spr_start(u32 ch) {
-  spr_wait();
-  MX_R32(MX_D_STAT) = 1u << ch;
 }
 
 /* The macroblock at (col, row) into the next item: from the directions in
@@ -868,35 +714,6 @@ static void finish(struct pb *p, u32 k) {
   PROF(mx_mpeg_prof.put_t[ty] += mx_count() - t3);
 }
 
-typedef s16 s16x8 __attribute__((vector_size(16)));
-typedef u8 u8x16 __attribute__((vector_size(16)));
-
-/* BDEC's macroblock into the one being put together: an intra one as it is,
-   another added to the prediction. BDEC's 384 samples are Y, Cb, Cr; the
-   macroblock's Y, then Cb's and Cr's lines side by side: sixteen at a time
-   in the EE's 128-bit registers (the bytes widened to 16 bits, added, kept
-   within 0 .. 255, packed again). A line: BDEC's sixteen samples lo, hi
-   (added to d's pixels unless intra) to d. */
-static inline __attribute__((always_inline)) void line(s16x8 lo, s16x8 hi, u8x16 *d, int intra) {
-  const u8x16 zero = {0};
-  const s16x8 max = {255, 255, 255, 255, 255, 255, 255, 255}, min = {0};
-  if (!intra) {
-    u8x16 px = *d;
-    lo += (s16x8)__builtin_shufflevector(px, zero, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
-    hi += (s16x8)__builtin_shufflevector(px, zero, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15,
-                                         31);
-  }
-  lo = __builtin_elementwise_min(__builtin_elementwise_max(lo, min), max);
-  hi = __builtin_elementwise_min(__builtin_elementwise_max(hi, min), max);
-  *d = __builtin_shufflevector((u8x16)lo, (u8x16)hi, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28,
-                               30);
-}
-static inline __attribute__((always_inline)) void blocks_(const s16x8 *b, u8x16 *d, int intra) {
-  for (u32 i = 0; i < 16; i++) /* Y's lines */
-    line(b[i * 2], b[i * 2 + 1], &d[i], intra);
-  for (u32 i = 0; i < 8; i++) /* Cb's and Cr's, after the chroma's tag */
-    line(b[32 + i], b[40 + i], &d[17 + i], intra);
-}
 static void blocks(const void *block, void *mb, int intra) {
   if (intra)
     blocks_((const s16x8 *)block, (u8x16 *)mb, 1);
@@ -1145,7 +962,7 @@ static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, vo
   if (m->decoding == MX_MPEG_NO_FRAME &&
       (m->type < MX_MPEG_I || m->type > MX_MPEG_B || m->structure != 3 || m->chroma != 1 || m->conceal ||
        m->nrefs < (b ? 2 : m->type == MX_MPEG_P ? 1 : 0)))
-    return skip_slices(buf, size, pos);
+    return m->m4 ? mx__m4v_skip(buf, size, pos) : skip_slices(buf, size, pos);
 
   for (int n = 0; n < 2; n++)
     if (m->iq_load[n]) {
@@ -1172,7 +989,7 @@ static int picture_refs(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, vo
   u32 start = *pos;
   mx_ipu_direct(1);
   PROF(u32 ty = m->type - 1; u32 t0 = mx_count());
-  int r = slices(m, buf, size, pos, cur, limited, until);
+  int r = m->m4 ? mx__m4v_picture(m, buf, size, pos, cur) : slices(m, buf, size, pos, cur, limited, until);
   PROF(mx_mpeg_prof.slices[ty] += mx_count() - t0; mx_mpeg_prof.pictures[ty]++);
   mx_ipu_direct(0);
   if (r == MX_MPEG_MORE) { /* from start again (in the same frame) with more of the stream */
@@ -1218,6 +1035,8 @@ int mx_mpeg_picture(struct mx_mpeg *m, const u8 *buf, u32 size, u32 *pos, void *
     return MX_MPEG_BAD;
   if (m->frames)
     return picture_refs(m, buf, size, pos, out, 0, 0);
+  if (m->m4) /* MPEG-4: with mx_mpeg_refs only */
+    return mx__m4v_skip(buf, size, pos);
   /* what the IPU alone decodes: an intra frame picture in 4:2:0 without
      concealment vectors, a row of macroblocks within a transfer */
   if (m->type != MX_MPEG_I || m->structure != 3 || m->chroma != 1 || m->conceal || m->mbw > 1023)

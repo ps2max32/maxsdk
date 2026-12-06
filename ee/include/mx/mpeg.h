@@ -5,6 +5,15 @@
    an elementary stream's headers are read on the EE, its pictures decoded
    by the IPU. docs/video-plan.md says what is there and what is to come.
 
+   MPEG-4 part 2 video (ISO 14496-2: Xvid, DivX, ffmpeg's mpeg4; Simple and
+   Advanced Simple Profile without quarter pixels, GMC and interlace) too,
+   with mx_mpeg_refs only: its macroblocks are read on the EE and their
+   blocks go through the IPU's IDCT as MPEG-2 blocks (docs/video-pipeline.md).
+   Its VOPs take the place of pictures (a position at a VOP's start code);
+   its own memory (some 100 bytes a macroblock, and a pinned stream for the
+   IPU of 256 KiB or more) is taken when its video object layer is read
+   and let go of by mx_mpeg_free.
+
    I pictures (frame pictures, 4:2:0) are decoded a slice an IDEC command.
    Other pictures are skipped (MX_MPEG_SKIPPED) unless mx_mpeg_refs gave
    the memory for them: a stream of I pictures only plays in full that way
@@ -79,10 +88,15 @@ struct mx_mpeg {
   u8 iq_load[2];   /* the IPU has not got iq[n] yet */
   u8 iq[2][64];    /* intra, non-intra quantizer matrix (zigzag order) */
   u32 flags;
+  u8 m4;           /* an MPEG-4 stream */
+  void *m4v;       /* its decoder (m4v.c) */
 };
 
 /* flags: MX_IPU_RGB16 (else RGB32), with MX_IPU_DITHER if wanted. */
 void mx_mpeg_init(struct mx_mpeg *m, u32 flags);
+/* The memory the decoder took itself (an MPEG-4 stream's) let go of; m is
+   initialized again before another use. */
+void mx_mpeg_free(struct mx_mpeg *m);
 
 /* Read headers from *pos up to a picture's first slice. MX_MPEG_PICTURE:
    the fields above describe it and *pos is at its slices. MX_MPEG_MORE:

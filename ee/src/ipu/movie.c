@@ -464,6 +464,7 @@ void mx_movie_close(struct mx_movie *m) {
     mx_sema_delete(m->sem_free);
   if (ipu_user == m)
     ipu_user = 0;
+  mx_mpeg_free(&m->mpeg);
   void *pinned[] = {m->es, m->pix, m->stack, m->frames, m->snd_stack};
   void *paged[] = {m->raw, m->pcm, m->chunk[0], m->abuf, m};
   for (u32 i = 0; i < 5; i++)
