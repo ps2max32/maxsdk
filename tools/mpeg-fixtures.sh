@@ -3,7 +3,7 @@
 # planes, frame after frame): two frames of Big Buck Bunny, small.
 #   tools/mpeg-fixtures.sh <big_buck_bunny_480p_h264.mov>
 # (from https://download.blender.org/peach/bigbuckbunny_movies/, in a zip).
-# Run from maxsdk's directory; needs ffmpeg.
+# Run from maxsdk's directory; needs ffmpeg (with libmp3lame).
 #   a: MPEG-2, progressive, the default tables, 64 x 48
 #   b: MPEG-2, interlaced (field DCT), alternate scan, the second VLC table,
 #      the non-linear quantizer scale, 10-bit DC, its own matrices, 72 x 40
@@ -43,5 +43,12 @@ ffmpeg -v error -y -ss 163 -t 0.2 -i "$1" -vn -c:a mp2 -b:a 192k -ar 48000 -ac 2
 ffmpeg -v error -y -ss 163 -t 0.2 -i "$1" -vn -c:a mp2 -b:a 96k -ar 44100 -ac 1 -f mp2 $D/mp2_mono.mp2
 for f in mp2_stereo mp2_mono; do
   ffmpeg -v error -y -i $D/$f.mp2 -f s16le $D/$f.pcm
+done
+# MPEG audio layer III, 0.3 s: MPEG-1 joint stereo (mid/side) and MPEG-2 at
+# 22.05 kHz mono; LAME's frames begin in the ones before them (the reservoir)
+ffmpeg -v error -y -ss 163 -t 0.3 -i "$1" -vn -c:a libmp3lame -b:a 128k -ar 44100 -ac 2 -write_xing 0 -f mp3 $D/mp3_js.mp3
+ffmpeg -v error -y -ss 163 -t 0.3 -i "$1" -vn -c:a libmp3lame -b:a 32k -ar 22050 -ac 1 -write_xing 0 -f mp3 $D/mp3_lsf.mp3
+for f in mp3_js mp3_lsf; do
+  ffmpeg -v error -y -c:a mp3float -i $D/$f.mp3 -f s16le $D/$f.pcm
 done
 ls -l $D
