@@ -28,7 +28,10 @@
    (0x5000), the reverb's work areas above: each core's ends at its EEA (libsd:
    core 0 0x1DFFFF, core 1 0x1FFFFF) and takes up to 0x18040 bytes (echo) */
 #define MXSND_SPU_START 0x5040u
-#define MXSND_SPU_END 0x1C7000u
+#define MXSND_SPU_END 0x1B7000u
+/* the ADPCM streams' rings above the samples: stream n's left side at
+   MXSND_SPU_ADPCM + n * 2 * MXSND_A_RING, its right side after it */
+#define MXSND_SPU_ADPCM 0x1B7000u
 
 enum {
   MXSND_INIT,   /* in: status area (EE physical address, 64-byte aligned), the
@@ -68,7 +71,26 @@ struct mxsnd_init {
   unsigned int stream_r, cmd_r; /* the counts read so far: the EE goes on from there */
   unsigned int owner;   /* its number, in each head and upload */
   unsigned int spu_gen; /* moves when SPU RAM is written by another owner than last */
+  unsigned int features; /* MXSND_HAS_*: what this module plays beside the above */
 };
+#define MXSND_HAS_ADPCM 1u /* the ADPCM streams (MXSND_C_A_*) */
+
+/* ADPCM streams: two (crossfades), each a pair of core 0's voices (left, right:
+   MXSND_A_VOICE + 2n, + 2n + 1) that loop over a ring of MXSND_A_CHUNKS chunks
+   in SPU RAM, each side's chunk MXSND_A_HALF bytes. The EE writes pairs (a
+   chunk's left side, then its right side) into the stream's ring of
+   MXSND_A_PAIRS in the area, then MXSND_C_A_QUEUE with its count of pairs; the
+   module moves them into SPU RAM as the voices play (the flag bytes set to
+   its ring's loop), keys the voices on when the first pair comes, and writes
+   silence after the last one when the voices near it. */
+#define MXSND_A_STREAMS 2
+#define MXSND_A_VOICE 20
+#define MXSND_A_HALF 0x800u
+#define MXSND_A_PAIR (2 * MXSND_A_HALF)
+#define MXSND_A_PAIRS 2   /* a power of two */
+#define MXSND_A_CHUNKS 8  /* a power of two */
+#define MXSND_A_RING (MXSND_A_CHUNKS * MXSND_A_HALF)
+#define MXSND_A_SAMPLES (MXSND_A_HALF / 16 * 28) /* a chunk's samples a side */
 
 /* a command, 16 bytes */
 struct mxsnd_cmd {
@@ -91,8 +113,16 @@ enum {
                          and delay), voice 1: the stream into it too; its work area
                          cleared */
   MXSND_C_WET,        /* voice: voll 1 into the reverb (the default), 0 dry only */
-  MXSND_C_MUSIC       /* voice: MXSND_MO_*, addr its value; MXSND_C_SILENCE pauses the
+  MXSND_C_MUSIC,      /* voice: MXSND_MO_*, addr its value; MXSND_C_SILENCE pauses the
                          song until MXSND_MO_FRONT */
+  MXSND_C_A_SET,      /* ADPCM stream voice: pitch, voll its volume, volr 1 open, 0 closed
+                         (stopped too) */
+  MXSND_C_A_QUEUE,    /* ADPCM stream voice: addr the count of pairs written */
+  MXSND_C_A_STOP,     /* ADPCM stream voice: its voices off, the pairs up to the count
+                         addr dropped, its counts from 0 */
+  MXSND_C_A_STATUS    /* addr: where the streams' status goes (struct mxsnd_astatus[2],
+                         EE physical, 64-byte aligned), 0 none; INIT, RESUME and
+                         STOP forget it */
 };
 
 enum {
@@ -117,6 +147,7 @@ struct mxsnd_iop {
   struct mxsnd_cmd cmd[MXSND_CMDS];
   unsigned char stream[MXSND_STREAM_BYTES];
   unsigned char upload[MXSND_UPLOAD_BYTES];
+  unsigned char adpcm[MXSND_A_STREAMS][MXSND_A_PAIRS][MXSND_A_PAIR];
 };
 
 /* the status, 32 bytes; the EE's area has two */
@@ -134,6 +165,17 @@ struct mxsnd_status {
 #define MXSND_F_SONG 2u /* a song plays, or is paused */
 _Static_assert(sizeof(struct mxsnd_status) == 32, "struct mxsnd_status");
 _Static_assert(sizeof(struct mxsnd_cmd) == 16, "struct mxsnd_cmd");
+
+/* the ADPCM streams' status, 32 bytes, written with each status (two, as
+   those); counts from MXSND_C_A_STOP (or INIT, RESUME, SILENCE) on */
+struct mxsnd_astatus {
+  unsigned int seq;        /* as struct mxsnd_status's */
+  unsigned int cmd_r;      /* commands done */
+  unsigned int taken[2];   /* pairs taken into SPU RAM, each stream */
+  unsigned int played[2];  /* samples a side played of the pairs */
+  unsigned int silent[2];  /* chunks of silence written while it played (nothing queued) */
+};
+_Static_assert(sizeof(struct mxsnd_astatus) == 32, "struct mxsnd_astatus");
 
 struct mxsnd_area {
   struct mxsnd_status s[2];

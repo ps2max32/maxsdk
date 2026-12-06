@@ -4,7 +4,8 @@
    right, 256 left, 256 right. When a half is done (every 10.7 ms) the play
    thread does the commands the EE has written, fills the other half from the
    stream ring, and writes the status to the EE. Core 0's output is core 1's
-   external input; both cores' voices go to the output dry, effects off. */
+   external input; both cores' voices go to the output dry, effects off.
+   The ADPCM streams (common/include/mxsnd.h) are refilled in the same turn. */
 #include <irx.h>
 #include <intrman.h>
 #include <libsd.h>
@@ -67,15 +68,24 @@ static int block_done(void *arg) {
    stream too */
 static int reverb_mode, reverb_stream;
 static u32 wet[2] = {0xFFFFFF, 0xFFFFFF};
+static u32 a_voices; /* core 0's voices the open ADPCM streams have */
+
+/* the voices into the effect: an ADPCM stream's as the stream's */
+static void wet_set(void) {
+  for (int core = 0; core < 2; core++) {
+    u32 w = wet[core];
+    if (!core)
+      w = (w & ~a_voices) | (reverb_stream ? a_voices : 0);
+    sceSdSetSwitch(core | SD_SWITCH_VMIXEL, w);
+    sceSdSetSwitch(core | SD_SWITCH_VMIXER, w);
+  }
+}
 
 static void mixes(void) {
   u16 send = reverb_mode ? 0x300 : 0; /* MSNDEL, MSNDER: the voices' wet into the effect */
   sceSdSetParam(SD_CORE_0 | SD_PARAM_MMIX, 0xC00 | send);
   sceSdSetParam(SD_CORE_1 | SD_PARAM_MMIX, 0xCCC | send | (reverb_mode && reverb_stream ? 0x30 : 0));
-  for (int core = 0; core < 2; core++) {
-    sceSdSetSwitch(core | SD_SWITCH_VMIXEL, wet[core]);
-    sceSdSetSwitch(core | SD_SWITCH_VMIXER, wet[core]);
-  }
+  wet_set();
 }
 
 static void reverb(int mode, int depth, int delay, int feedback) {
@@ -241,6 +251,231 @@ static void music_command(u32 op, u32 value) {
   }
 }
 
+/* ---- ADPCM streams ---- */
+
+#define ADSR1 0x000F /* as the EE's samples: attack at once, sustain full */
+#define ADSR2 0x1FC0
+
+static struct astream {
+  u8 open, on;      /* open (MXSND_C_A_SET), its voices keyed on */
+  u16 pitch, vol;
+  u32 w, r;         /* pairs the EE wrote, taken into SPU RAM */
+  u32 wc, pc;       /* chunks written into the ring, played (passed) */
+  u32 cur;          /* the chunk the left voice was in */
+  u32 data;         /* the ring's chunks that hold pairs (not silence) */
+  u32 played, silent;
+} as[MXSND_A_STREAMS];
+static u32 a_status; /* EE physical address of struct mxsnd_astatus[2], 0: none */
+static u32 a_seq;
+static int a_dma[2];
+static struct mxsnd_astatus ast __attribute__((aligned(16)));
+static u8 a_buf[MXSND_A_HALF] __attribute__((aligned(64)));
+
+static u32 a_spu(int n, int side) { return MXSND_SPU_ADPCM + ((u32)n * 2 + (u32)side) * MXSND_A_RING; }
+
+static void a_volume(int n) {
+  struct astream *a = &as[n];
+  int v = MXSND_A_VOICE + 2 * n;
+  voice_reg(v, SD_VPARAM_PITCH, a->pitch);
+  voice_reg(v, SD_VPARAM_VOLL, a->vol);
+  voice_reg(v, SD_VPARAM_VOLR, 0);
+  voice_reg(v + 1, SD_VPARAM_PITCH, a->pitch);
+  voice_reg(v + 1, SD_VPARAM_VOLL, 0);
+  voice_reg(v + 1, SD_VPARAM_VOLR, a->vol);
+}
+
+/* its voices off, the pairs up to w dropped, its counts from 0 */
+static void a_stop(int n, u32 w) {
+  struct astream *a = &as[n];
+  u32 bits = 3u << (MXSND_A_VOICE + 2 * n);
+  if (a->on) {
+    koff[0] |= bits, kon[0] &= ~bits;
+    voice_reg(MXSND_A_VOICE + 2 * n, SD_VPARAM_VOLL, 0);
+    voice_reg(MXSND_A_VOICE + 2 * n + 1, SD_VPARAM_VOLR, 0);
+  }
+  a->on = 0;
+  a->w = a->r = w;
+  a->wc = a->pc = a->cur = a->data = 0;
+  a->played = a->silent = 0;
+}
+
+/* all of them (the voices were silenced): w and r stay as the EE has them */
+static void a_reset(int forget) {
+  for (int n = 0; n < MXSND_A_STREAMS; n++) {
+    as[n].on = 0; /* silence() keyed them off */
+    a_stop(n, forget ? 0 : as[n].w);
+    if (forget)
+      as[n].open = 0;
+  }
+  if (forget) {
+    a_voices = 0;
+    a_status = 0;
+  }
+}
+
+/* a side of chunk k of the ring: the pair's side, or silence; the flag bytes:
+   the ring's loop (its start at chunk 0, its end and repeat at the last) */
+static void a_write(int n, u32 k, const u8 *pair) {
+  for (int side = 0; side < 2; side++) {
+    if (pair)
+      memcpy(a_buf, pair + side * MXSND_A_HALF, MXSND_A_HALF);
+    else
+      memset(a_buf, 0, MXSND_A_HALF);
+    for (u32 b = 0; b < MXSND_A_HALF; b += 16)
+      a_buf[b + 1] = 0;
+    if (k == 0)
+      a_buf[1] = 4;
+    if (k == MXSND_A_CHUNKS - 1)
+      a_buf[MXSND_A_HALF - 16 + 1] = 3;
+    sceSdVoiceTrans(VOICE_CH, SD_TRANS_WRITE | SD_TRANS_MODE_DMA, a_buf,
+                    (u32 *)(a_spu(n, side) + k * MXSND_A_HALF), MXSND_A_HALF);
+    sceSdVoiceTransStatus(VOICE_CH, 1);
+  }
+}
+
+/* the next chunk: a pair if there is one, else silence when also_silence */
+static int a_next(int n, int also_silence) {
+  struct astream *a = &as[n];
+  u32 k = a->wc & (MXSND_A_CHUNKS - 1);
+  if (a->w != a->r) {
+    a_write(n, k, area.adpcm[n][a->r & (MXSND_A_PAIRS - 1)]);
+    a->r++;
+    a->data |= 1u << k;
+  } else if (also_silence) {
+    a_write(n, k, 0);
+    a->data &= ~(1u << k);
+    a->silent++;
+  } else
+    return 0;
+  a->wc++;
+  return 1;
+}
+
+/* the voice's address: read until two reads agree (it moves) */
+static u32 nax(int v) {
+  u32 a = sceSdGetAddr(SD_VOICE(0, v) | SD_VADDR_NAX), b;
+  while ((b = sceSdGetAddr(SD_VOICE(0, v) | SD_VADDR_NAX)) != a)
+    a = b;
+  return a;
+}
+
+/* one turn of stream n: start it when pairs came; else count the chunks its
+   voices passed and write the ones after: pairs as there are, silence only
+   for the next chunk when the voices are past the middle of theirs */
+static void a_step(int n) {
+  struct astream *a = &as[n];
+  if (!a->open)
+    return;
+  if (!a->on) {
+    if (a->w == a->r)
+      return;
+    a->wc = a->pc = a->cur = a->data = 0;
+    while (a->wc < MXSND_A_CHUNKS && a_next(n, 0))
+      ;
+    int v = MXSND_A_VOICE + 2 * n;
+    for (int side = 0; side < 2; side++) {
+      voice_reg(v + side, SD_VPARAM_ADSR1, ADSR1);
+      voice_reg(v + side, SD_VPARAM_ADSR2, ADSR2);
+      sceSdSetAddr(SD_VOICE(0, v + side) | SD_VADDR_SSA, a_spu(n, side));
+    }
+    a_volume(n);
+    kon[0] |= 3u << v, koff[0] &= ~(3u << v);
+    a->on = 1;
+    return;
+  }
+  u32 off = nax(MXSND_A_VOICE + 2 * n) - a_spu(n, 0);
+  if (off >= MXSND_A_RING)
+    return; /* not in its ring yet (the key on is on its way) */
+  u32 cur = off / MXSND_A_HALF;
+  for (; a->cur != cur; a->cur = (a->cur + 1) & (MXSND_A_CHUNKS - 1), a->pc++)
+    if (a->data & (1u << a->cur))
+      a->played += MXSND_A_SAMPLES;
+  if ((s32)(a->wc - a->pc) <= 0) { /* late: it plays a chunk of the lap before */
+    a->data &= ~(1u << cur);
+    a->wc = a->pc + 1;
+  }
+  while (a->wc - a->pc < MXSND_A_CHUNKS && a_next(n, 0))
+    ;
+  if (a->wc - a->pc == 1 && off % MXSND_A_HALF >= MXSND_A_HALF / 2)
+    a_next(n, 1);
+}
+
+static u32 a_played(int n) {
+  struct astream *a = &as[n];
+  if (!a->on)
+    return a->played;
+  u32 off = nax(MXSND_A_VOICE + 2 * n) - a_spu(n, 0);
+  if (off >= MXSND_A_RING)
+    return a->played;
+  u32 cur = off / MXSND_A_HALF, p = a->played;
+  /* chunks passed since a_step, then the part of the one it is in */
+  for (u32 k = a->cur; k != cur; k = (k + 1) & (MXSND_A_CHUNKS - 1))
+    if (a->data & (1u << k))
+      p += MXSND_A_SAMPLES;
+  if (a->data & (1u << cur))
+    p += off % MXSND_A_HALF / 16 * 28;
+  return p;
+}
+
+static void a_command(const struct mxsnd_cmd *c) {
+  int n = c->voice;
+  if (c->op == MXSND_C_A_STATUS) {
+    a_status = c->addr;
+    return;
+  }
+  if (n >= MXSND_A_STREAMS)
+    return;
+  struct astream *a = &as[n];
+  switch (c->op) {
+  case MXSND_C_A_SET:
+    a->pitch = c->pitch, a->vol = c->voll;
+    if (!c->volr && a->open)
+      a_stop(n, a->w);
+    a->open = c->volr != 0;
+    a_voices = a->open ? a_voices | 3u << (MXSND_A_VOICE + 2 * n) : a_voices & ~(3u << (MXSND_A_VOICE + 2 * n));
+    wet_set();
+    if (a->on)
+      a_volume(n);
+    break;
+  case MXSND_C_A_QUEUE:
+    if (c->addr - a->r <= MXSND_A_PAIRS)
+      a->w = c->addr;
+    break;
+  case MXSND_C_A_STOP:
+    a_stop(n, c->addr);
+    break;
+  }
+}
+
+/* the streams' status, with the other (status()) */
+static void a_report(void) {
+  if (!a_status)
+    return;
+  ast.seq = ++a_seq;
+  if (!ast.seq)
+    ast.seq = a_seq = 1;
+  ast.cmd_r = st[seq & 1].cmd_r;
+  for (int n = 0; n < MXSND_A_STREAMS; n++) {
+    ast.taken[n] = as[n].r;
+    ast.played[n] = a_played(n);
+    ast.silent[n] = as[n].silent;
+  }
+  int slot = (int)(ast.seq & 1);
+  while (a_dma[slot] && sceSifDmaStat(a_dma[slot]) >= 0)
+    DelayThread(50);
+  /* the record in a buffer of its own while its DMA runs */
+  static struct mxsnd_astatus rec[2] __attribute__((aligned(16)));
+  rec[slot] = ast;
+  SifDmaTransfer_t d = {&rec[slot], (void *)(a_status + (u32)slot * sizeof ast), sizeof ast, 0};
+  int stt, id;
+  do {
+    CpuSuspendIntr(&stt);
+    id = (int)sceSifSetDma(&d, 1);
+    CpuResumeIntr(stt);
+  } while (!id);
+  a_dma[slot] = id;
+}
+
 /* the owner's head: a program that lost the sound may still send one */
 static void head(void) {
   volatile struct mxsnd_head *h = &area.head;
@@ -281,6 +516,7 @@ static void commands(void) {
       silence();
       kon[0] = koff[0] = 0;
       music_hold();
+      a_reset(0);
       break;
     case MXSND_C_FORMAT:
       set_format(c->addr, c->voll, c->volr);
@@ -300,11 +536,16 @@ static void commands(void) {
     case MXSND_C_MUSIC:
       music_command(c->voice, c->addr);
       break;
+    case MXSND_C_A_SET:
+    case MXSND_C_A_QUEUE:
+    case MXSND_C_A_STOP:
+    case MXSND_C_A_STATUS:
+      a_command(c);
+      break;
     case MXSND_C_WET:
       if (v < MXSND_VOICES) {
         wet[core] = c->voll ? wet[core] | bit : wet[core] & ~bit;
-        sceSdSetSwitch(core | SD_SWITCH_VMIXEL, wet[core]);
-        sceSdSetSwitch(core | SD_SWITCH_VMIXER, wet[core]);
+        wet_set();
       }
       break;
     }
@@ -366,6 +607,7 @@ static void status(void) {
   s->frames += HALF;
   s->flags = (s->flags & MXSND_F_LOST) | (midi_playing() && music.proc == owner_proc ? MXSND_F_SONG : 0);
   s->seq = seq + 1;
+  a_report();
   int slot = (int)(s->seq & 1);
   if (ee_status) {
     /* the record of this slot from two rounds ago must be on its way */
@@ -396,6 +638,9 @@ static void play(void *arg) {
     midi_step();
     keys();
     render(block_buf + half * 2048);
+    for (int n = 0; n < MXSND_A_STREAMS; n++)
+      a_step(n);
+    keys();
     status();
     SignalSema(lock);
   }
@@ -424,6 +669,7 @@ static void *rpc(int fno, void *data, int size) {
       owner = 1;
     silence();
     music_hold();
+    a_reset(1);
     if (fno == MXSND_INIT && music.proc == owner_proc) {
       music_free(MXSND_M_SONG);
       music_free(MXSND_M_BANK);
@@ -447,6 +693,7 @@ static void *rpc(int fno, void *data, int size) {
     in->cmd_r = s->cmd_r;
     in->owner = owner;
     in->spu_gen = spu_gen;
+    in->features = MXSND_HAS_ADPCM;
     SignalSema(lock);
     break;
   }
@@ -494,6 +741,7 @@ static void *rpc(int fno, void *data, int size) {
       head(); /* what it sent last is not the next one's */
       silence();
       music_hold();
+      a_reset(1);
       st[seq & 1].stream_r = got.stream_w; /* what was queued is dropped */
       st[seq & 1].cmd_r = got.cmd_w;
       frac = 0, last_l = last_r = 0, playing = 0;

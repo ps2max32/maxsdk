@@ -44,6 +44,7 @@ static u32 owner, spu_gen; /* mxsnd's numbers for this program, for what it has 
 static void (*lost_fn)(void);
 static u32 iop_area, stream_w, cmd_w, stream_r0, cmd_r0;
 static u8 line[16]; /* the stream's bytes of the line stream_w is in (not a whole one yet) */
+static u32 features; /* mxsnd's MXSND_HAS_* */
 volatile u32 mx__snd_dropped; /* commands left out: the ring was full */
 
 /* The program's threads one at a time (Quake 3 copies samples on a thread
@@ -139,6 +140,8 @@ static struct mxsnd_cmd *cmd(int op, int voice) {
 
 static void voices_reset(void);
 static void voices_off(void);
+static void a_quiet(void);
+static void a_resume(void);
 
 static void settings(void);
 static int blocks_lost(void);
@@ -159,6 +162,7 @@ static int take(int fno) {
   stream_w = stream_r0 = in->stream_r;
   cmd_w = cmd_r0 = in->cmd_r;
   owner = in->owner, spu_gen = in->spu_gen;
+  features = in->features;
   ncmd = 0;
   return 0;
 }
@@ -248,6 +252,7 @@ static int own_slow(int *front, int *was_lost) {
   }
   voices_off();
   settings();
+  a_resume();
   quieted = 0;
   io_begin();
   *was_lost = gen != spu_gen && blocks_lost();
@@ -343,6 +348,7 @@ void mx__snd_quiet(void) {
     return;
   cmd(MXSND_C_SILENCE, 0);
   voices_off();
+  a_quiet();
   cmd(MXSND_C_STREAM_DROP, 0)->addr = stream_w;
   send();
   quieted = 1;
@@ -525,6 +531,8 @@ static struct {
   u16 vl, vr, pitch;
 } vs[MXSND_VOICES];
 static int nvoices = MXSND_VOICES; /* this file's: those below (the music has the others) */
+static u32 a_reserved; /* core 0's voices the open ADPCM streams have */
+static int reserved(int v) { return v < 24 && (a_reserved >> v & 1); }
 
 /* mxsnd silenced them (INIT): none on, all into the reverb */
 static void voices_reset(void) { memset(vs, 0, sizeof vs); }
@@ -663,11 +671,11 @@ int mx_snd_play(const struct mx_snd_sample *s, int voice) {
   if (voice < 0) {
     struct mxsnd_status st = status();
     for (int v = 0; v < nvoices && voice < 0; v++)
-      if (!sounding(v, &st))
+      if (!reserved(v) && !sounding(v, &st))
         voice = v;
     if (voice < 0)
       return -1;
-  } else if (voice >= nvoices)
+  } else if (voice >= nvoices || reserved(voice))
     return -1;
   voice_play(voice, s, s->rate, MX_SND_VOL_MAX, MX_SND_VOL_MAX, 255);
   send();
@@ -682,7 +690,7 @@ int mx_snd_playing(int voice, const struct mx_snd_sample *s) {
 }
 
 void mx_snd_voice_volume(int voice, int left, int right) {
-  if (!own() || voice < 0 || voice >= nvoices)
+  if (!own() || voice < 0 || voice >= nvoices || reserved(voice))
     return;
   vs[voice].vl = (u16)vol(left), vs[voice].vr = (u16)vol(right);
   struct mxsnd_cmd *c = cmd(MXSND_C_SET, voice);
@@ -709,6 +717,8 @@ int mx_snd_ch_play(const struct mx_snd_sample *s, u32 rate, int left, int right,
   struct mxsnd_status st = status();
   int v = -1, worst = -1;
   for (int i = 0; i < nvoices; i++) {
+    if (reserved(i))
+      continue;
     if (!sounding(i, &st)) {
       v = i;
       break;
@@ -720,6 +730,8 @@ int mx_snd_ch_play(const struct mx_snd_sample *s, u32 rate, int left, int right,
       worst = i;
   }
   if (v < 0) {
+    if (worst < 0)
+      return 0;
     int wl = vs[worst].vl > vs[worst].vr ? vs[worst].vl : vs[worst].vr;
     if (priority < vs[worst].prio || (priority == vs[worst].prio && loud <= wl))
       return 0;
@@ -812,6 +824,201 @@ int mx__snd_peek(u32 spu, void *dst, u32 bytes) {
 void mx__snd_counts(u32 *frames, u32 *starved) {
   struct mxsnd_status st = status();
   *frames = st.frames, *starved = st.starved;
+}
+
+/* ---- ADPCM streams ------------------------------------------------------------- */
+
+/* Each stream's pairs go through a stage (the data may be in pageable memory)
+   into its ring in mxsnd's area; MXSND_C_A_QUEUE counts them. mxsnd's
+   counts (taken, played) start again at each MXSND_C_A_STOP and at a
+   silence (a handover): they count once its status has the commands up to
+   that one done (from), till then taken is what was written then and played
+   0. played adds what was played before a handover. */
+static struct mxsnd_astatus astat[2] MX_DMA_LINES; /* written by mxsnd */
+static u8 a_stage[MXSND_A_PAIR] MX_DMA_LINES;
+static int a_sent; /* mxsnd has astat's address */
+static struct {
+  u8 open;
+  u16 vol, pitch;
+  u32 w;          /* pairs written */
+  u32 from, base; /* mxsnd's counts are from the command count from on; w then */
+  u32 played0;    /* samples played before the last handover */
+} as[MXSND_A_STREAMS];
+
+/* mxsnd's counts for stream n */
+static void a_counts(int n, u32 *taken, u32 *played) {
+  const volatile struct mxsnd_astatus *r = MX_UNCACHED(astat);
+  u32 a = r[0].seq, b = r[1].seq;
+  *taken = as[n].base, *played = 0;
+  if (!a && !b)
+    return;
+  const volatile struct mxsnd_astatus *x = (s32)(a - b) > 0 ? &r[0] : &r[1];
+  u32 c = x->cmd_r, t = x->taken[n], p = x->played[n];
+  if ((s32)(c - as[n].from) < 0)
+    return;
+  *taken = t, *played = p;
+}
+
+static void a_set(int n) {
+  struct mxsnd_cmd *c = cmd(MXSND_C_A_SET, n);
+  c->pitch = as[n].pitch, c->voll = as[n].vol, c->volr = as[n].open;
+}
+
+/* the stream's counts from now: the command count once done */
+static void a_restart(int n, int op) {
+  if (op == MXSND_C_A_STOP)
+    cmd(MXSND_C_A_STOP, n)->addr = as[n].w;
+  as[n].base = as[n].w;
+  as[n].from = cmd_w + (u32)ncmd;
+}
+
+/* a handover silences them (mx__snd_quiet): what was queued is gone */
+static void a_quiet(void) {
+  for (int n = 0; n < MXSND_A_STREAMS; n++)
+    if (as[n].open) {
+      u32 t, p;
+      a_counts(n, &t, &p);
+      as[n].played0 += p;
+      a_restart(n, MXSND_C_SILENCE);
+    }
+}
+
+/* taken back (RESUME): mxsnd forgot them; open again, the counts from 0 */
+static void a_resume(void) {
+  a_sent = 0;
+  for (int n = 0; n < MXSND_A_STREAMS; n++)
+    if (as[n].open) {
+      u32 t, p;
+      a_counts(n, &t, &p);
+      as[n].played0 += p;
+    }
+  memset(MX_UNCACHED(astat), 0, sizeof astat);
+  for (int n = 0; n < MXSND_A_STREAMS; n++)
+    if (as[n].open) {
+      if (!a_sent) {
+        cmd(MXSND_C_A_STATUS, 0)->addr = mx_paddr_of(astat).v;
+        a_sent = 1;
+      }
+      as[n].w = 0;
+      a_set(n);
+      a_restart(n, MXSND_C_A_STOP);
+    }
+  send();
+}
+
+static int a_ok(int n) { return n >= 0 && n < MXSND_A_STREAMS && as[n].open && own(); }
+
+int mx_snd_adpcm_open(int n, u32 rate) {
+  if (n < 0 || n >= MXSND_A_STREAMS || !rate || rate > MX_SND_RATE || !own() || !(features & MXSND_HAS_ADPCM))
+    return -1;
+  if (!a_sent) {
+    memset(MX_UNCACHED(astat), 0, sizeof astat);
+    cmd(MXSND_C_A_STATUS, 0)->addr = mx_paddr_of(astat).v;
+    a_sent = 1;
+  }
+  if (!as[n].open) {
+    as[n].vol = MX_SND_VOL_MAX;
+    /* the voices are the stream's: channels on them stop */
+    for (int v = MXSND_A_VOICE + 2 * n; v < MXSND_A_VOICE + 2 * n + 2; v++)
+      if (vs[v].on) {
+        cmd(MXSND_C_STOP, v);
+        vs[v].on = 0, vs[v].s = 0;
+      }
+    a_reserved |= 3u << (MXSND_A_VOICE + 2 * n);
+  }
+  as[n].open = 1;
+  as[n].pitch = pitch(rate);
+  as[n].played0 = 0;
+  a_set(n);
+  a_restart(n, MXSND_C_A_STOP);
+  send();
+  return 0;
+}
+
+void mx_snd_adpcm_close(int n) {
+  if (!a_ok(n))
+    return;
+  as[n].open = 0;
+  a_set(n); /* closed: stopped too */
+  a_restart(n, MXSND_C_A_STOP);
+  a_reserved &= ~(3u << (MXSND_A_VOICE + 2 * n));
+  send();
+}
+
+void mx_snd_adpcm_stop(int n) {
+  if (!a_ok(n))
+    return;
+  as[n].played0 = 0;
+  a_restart(n, MXSND_C_A_STOP);
+  send();
+}
+
+u32 mx_snd_adpcm_room(int n) {
+  if (!a_ok(n))
+    return 0;
+  u32 t, p;
+  a_counts(n, &t, &p);
+  u32 q = as[n].w - t;
+  return q < MXSND_A_PAIRS ? (MXSND_A_PAIRS - q) * MXSND_A_PAIR : 0;
+}
+
+u32 mx_snd_adpcm_queue(int n, const void *data, u32 bytes) {
+  u32 room = mx_snd_adpcm_room(n), done = 0;
+  const u8 *src = data;
+  while (room && bytes - done >= 32) {
+    u32 k = bytes - done < MXSND_A_PAIR ? (bytes - done) & ~31u : MXSND_A_PAIR;
+    if (k == MXSND_A_PAIR)
+      memcpy(a_stage, src + done, MXSND_A_PAIR);
+    else { /* a short last pair: each side padded with silence */
+      memset(a_stage, 0, MXSND_A_PAIR);
+      memcpy(a_stage, src + done, k / 2);
+      memcpy(a_stage + MXSND_A_HALF, src + done + k / 2, k / 2);
+    }
+    u32 at = AREA(adpcm) + ((u32)n * MXSND_A_PAIRS + (as[n].w & (MXSND_A_PAIRS - 1))) * MXSND_A_PAIR;
+    if (mx_iop_write(at, a_stage, MXSND_A_PAIR) < 0)
+      break;
+    as[n].w++;
+    done += k;
+    room -= MXSND_A_PAIR;
+  }
+  if (done) {
+    cmd(MXSND_C_A_QUEUE, n)->addr = as[n].w;
+    send();
+  }
+  return done;
+}
+
+u32 mx_snd_adpcm_queued(int n) {
+  if (!a_ok(n))
+    return 0;
+  u32 t, p;
+  a_counts(n, &t, &p);
+  return (as[n].w - t) * MXSND_A_PAIR;
+}
+
+u32 mx_snd_adpcm_played(int n) {
+  if (!a_ok(n))
+    return 0;
+  u32 t, p;
+  a_counts(n, &t, &p);
+  return as[n].played0 + p;
+}
+
+void mx_snd_adpcm_volume(int n, int volume) {
+  if (!a_ok(n))
+    return;
+  u16 v = (u16)vol(volume);
+  if (v == as[n].vol)
+    return;
+  as[n].vol = v;
+  a_set(n);
+  send();
+}
+
+/* the silent chunks stream n's voices were given while they played (tests) */
+u32 mx__snd_adpcm_silent(int n) {
+  const volatile struct mxsnd_astatus *r = MX_UNCACHED(astat);
+  return (s32)(r[0].seq - r[1].seq) > 0 ? r[0].silent[n] : r[1].silent[n];
 }
 
 /* ---- music: for midi.c -------------------------------------------------------- */

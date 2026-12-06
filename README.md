@@ -82,7 +82,7 @@ the PS2; the measurements are in `docs/`. maxsdk is built with clang only.
 | Path | |
 |---|---|
 | `ee/include/mx/` | public headers; `hw/` is generated from `ee/gen/hw_desc.py` |
-| `ee/src/base/` | syscall stubs, startup, mini C runtime, printf, SIF client (tty, files, IOP modules), cache ops; IOP memory over SIF and the patches of the ROM modules, after ps2sdk's sbv (`<mx/iop.h>`, `iop.c`); sound through mxsnd (`<mx/snd.h>`), MIDI music played by it on the IOP (`<mx/midi.h>`) |
+| `ee/src/base/` | syscall stubs, startup, mini C runtime, printf, SIF client (tty, files, IOP modules), cache ops; IOP memory over SIF and the patches of the ROM modules, after ps2sdk's sbv (`<mx/iop.h>`, `iop.c`); sound through mxsnd (`<mx/snd.h>`: PCM stream, samples, channels, ADPCM streams), MIDI music played by it on the IOP (`<mx/midi.h>`) |
 | `ee/src/irq/`, `ee/src/dma/` | interrupt dispatcher, DMA channels and the DMA engine |
 | `ee/src/pkt/`, `ee/src/gs/` | DMA/VIF/GIF packets, chains (`<mx/chain.h>`: built once, sent or called many times), GS setup and interrupts, the VIF packets of HLSL programs and their mesh chains (`shader.c`) |
 | `ee/src/vu/` | VU control, kernels and streaming |

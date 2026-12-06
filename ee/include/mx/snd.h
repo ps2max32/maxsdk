@@ -53,6 +53,47 @@ void mx_snd_stream_stop(void);
 /* The stream's volume, 0 .. MX_SND_VOL_MAX (the default). */
 void mx_snd_stream_volume(int volume);
 
+/* ---- ADPCM streams ------------------------------------------------------------ */
+
+/* Two streams of stereo SPU ADPCM (music: a crossfade has both), played on
+   SPU2 voices without decoding on the EE: stream n has core 0's voices 20 +
+   2n (left) and 21 + 2n (right) while it is open (channels and mx_snd_play
+   leave them). The data comes in pairs: MX_SND_ADPCM_HALF bytes of the left
+   side, then as many of the right, blocks as mx_snd_encode writes (their
+   flag bytes are mxsnd's: anything goes there). mxsnd keeps about 0.6 s
+   (48 kHz) to 1.3 s (22050 Hz) of it: queue as there is room, every frame
+   or so. The first pair starts the voices; when nothing more comes they
+   play silence (and go on when more comes). Into the reverb as the PCM
+   stream (mx_snd_reverb's stream). */
+#define MX_SND_ADPCM_STREAMS 2
+#define MX_SND_ADPCM_HALF 0x800
+#define MX_SND_ADPCM_PAIR (2 * MX_SND_ADPCM_HALF)
+/* Open stream n (0, 1) at rate Hz (up to MX_SND_RATE), silent until data is
+   queued, at full volume (or the volume it had). Open again: stopped as
+   mx_snd_adpcm_stop, at the new rate. Returns 0, < 0 (no such stream, or the
+   running mxsnd has no streams). */
+int mx_snd_adpcm_open(int n, u32 rate);
+/* Its voices off, what is queued dropped, played from 0. Queue again to play
+   (from another place: the stream starts there). */
+void mx_snd_adpcm_stop(int n);
+/* Stopped, and the voices free for channels again. */
+void mx_snd_adpcm_close(int n);
+/* Bytes that may be queued now: whole pairs. */
+u32 mx_snd_adpcm_room(int n);
+/* Bytes queued and not yet moved into SPU RAM (up to two pairs). */
+u32 mx_snd_adpcm_queued(int n);
+/* Queue pairs (16-byte aligned or not, pageable memory too): returns the
+   bytes taken, whole pairs as there is room. A last part shorter than a pair
+   (a multiple of 32 bytes: half the left side, half the right) is a pair
+   padded with silence. */
+u32 mx_snd_adpcm_queue(int n, const void *data, u32 bytes);
+/* Samples (a side) played since the open or the stop, of the pairs queued
+   (silence between them not counted); a padded pair counts whole. Exact to
+   the ADPCM block (28 samples) as mxsnd last saw it, up to 10.7 ms late. */
+u32 mx_snd_adpcm_played(int n);
+/* Its volume, 0 .. MX_SND_VOL_MAX (both sides). */
+void mx_snd_adpcm_volume(int n, int volume);
+
 /* ---- samples ----------------------------------------------------------------- */
 
 /* Under the kernel the sound is the process's in front, and SPU RAM with it
