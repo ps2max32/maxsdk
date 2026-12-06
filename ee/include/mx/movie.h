@@ -5,8 +5,11 @@
    (<mx/mpeg.h>), alone (.m2v) or in a program stream with sound
    (<mx/mpegps.h>): LPCM (48 kHz, 16 bits, stereo), or MPEG audio layer II
    (<mx/mp2.h>: what an .mpg usually has; a seventh of the EE to decode),
-   which plays through <mx/snd.h>'s stream in step with the pictures.
-   docs/video-plan.md.
+   which plays through <mx/snd.h>'s stream in step with the pictures. Or
+   an AVI: MPEG-4 part 2 (Xvid, DivX, ffmpeg's FMP4), MPEG-1 or MPEG-2
+   video with MP3 (<mx/mp3.h>), MPEG audio layer II or 16-bit PCM (other
+   sound, as AC-3: the pictures alone). docs/video-plan.md,
+   docs/video-pipeline.md.
 
    Make one with ffmpeg:
      -c:v mpeg2video -g 1 -bf 0 -q:v 5 -c:a pcm_s16be -ar 48000 -ac 2 -f vob -muxrate 40000000
@@ -77,7 +80,8 @@ struct mx_movie_info {
   u8 frames;              /* and the frames for them (MX_MOVIE_AHEAD) */
   u32 aspect_w, aspect_h;  /* the picture's shape on the screen, e.g. 16 : 9 (width : height for
                              square pixels): show width x height scaled to it */
-  u32 duration_ms;        /* the length from the time stamps of a program stream (0: unknown) */
+  u32 duration_ms;        /* the length from the time stamps of a program stream, or an AVI's
+                             header (0: unknown) */
   /* so far */
   u32 pictures;           /* given out */
   u32 decode_us;          /* what decoding one took, the mean */
@@ -146,8 +150,10 @@ int mx_movie_rewind(struct mx_movie *m);
    file's mean rate, then once corrected) and goes on from the first
    sequence header there, and the pictures before ms are decoded and
    dropped (up to 100), so it lands on the picture asked for. A picture that needs the one before it (a B picture of an open group) can
-   look wrong for a moment. Program streams only: -1 if the length is
-   unknown, or no picture follows; the movie then plays from the start. */
+   look wrong for a moment. An AVI: from the key frame at or before ms by
+   its index (read at the first seek), then as above. Program streams and
+   AVIs only: -1 if the length is unknown, no picture follows or an AVI
+   has no index; the movie then plays from the start. */
 int mx_movie_seek(struct mx_movie *m, u32 ms);
 /* The time of the picture given out last, ms from the start. */
 u32 mx_movie_time_ms(const struct mx_movie *m);

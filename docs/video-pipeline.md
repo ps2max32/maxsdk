@@ -222,8 +222,8 @@ only the parser and the residual block change.
 
 ## MPEG-4 part 2 (`ee/src/ipu/m4v.c`, 2026-12-06)
 
-MPEG-4 ASP as Xvid and ffmpeg write it (no quarter pixels, GMC, interlace, data partitioning or
-video packets) goes through `<mx/mpeg.h>` like MPEG-2, with `mx_mpeg_refs`: the same frames, frame
+MPEG-4 ASP as Xvid and ffmpeg write it (no quarter pixels, GMC, interlace or data partitioning)
+goes through `<mx/mpeg.h>` like MPEG-2, with `mx_mpeg_refs`: the same frames, frame
 management, `<mx/mbshow.h>`, decode ahead. A VOP is decoded a band of macroblock rows at a time:
 
 - **EE, reading:** each macroblock's type and vectors (direct mode's from the last P VOP's,
@@ -254,6 +254,49 @@ of 240 (IDCT drift; up to 11 off near the GOP's end). Time a VOP on the SCPH-700
 At 720p (with `MX_MPEG_PROF`): I VOPs ~100 ms reading and ~65 writing, P 26 + 11, B 6 + 2.4; the
 bands (prediction beside BDEC) ~20 ms for every type. The EE's reading is the next to make
 faster (the VLCs, I-cache: the reading code and the prediction's alternate).
+
+Video packets (resync markers): ffmpeg's `mpeg4` encoder writes one a slice thread (so most files
+it made with more than one thread have them: a packet a row or a few). At a macroblock's start a
+marker is looked for (the stuffing to the byte's end, then the marker's zeros); its macroblock
+number says where its packet begins, which in a B-VOP can be some macroblocks later (those without
+bits, skipped as in the past P-VOP) and is never one at the VOP's end (the next start code looks
+alike). In a packet the DC/AC predictions and the vectors' candidates from macroblocks before it
+count as not there (14496-2 7.4.3, 7.6.5: DC 1024, AC 0; one candidate missing: 0, two: the third,
+three: 0) and the B-VOP's vector predictors start at 0. Checked against ffmpeg: 60 VOPs of I, P and
+B from ffmpeg with 24 threads, 56.8 dB or better; the Xvid clips unchanged (12.1 ms a VOP at 360p,
+40.4 ms at 720p).
+
+## AVI and MP3 (`ee/src/ipu/avi.c`, `<mx/mp3.h>`, 2026-12-06)
+
+`<mx/movie.h>` plays AVI files: Xvid, DivX 5, ffmpeg's FMP4 (MPEG-4 part 2), or MPEG-1/2, with
+MP3, MPEG audio layer II or 16-bit PCM. The headers (hdrl's strl lists: the first video and sound
+streams, the video's extradata put first into the stream: its VOL) are read at the open; then the
+movi list's chunks are taken apart as the file is read (RIFF AVIX parts too): the video's after
+each other into the stream as an elementary stream, the sound's to the sound thread. Seeking:
+the index (idx1, read at the first seek: its key frames with the sound's bytes and chunks before
+each) gives the key frame at or before the time and the sound's time there; the pictures up to the
+time are decoded and dropped. Played on the SCPH-70004 (640x360, 24 a second, 40 s): Xvid + MP3
+CBR 44.1 kHz, ffmpeg's DX50 (video packets) + VBR MP3 48 kHz, PCM mono 32 kHz: no picture lost,
+the sound 6-14 ms off at the end, also after a seek (to 25 s and 30 s: 24999 and 30000 ms).
+
+MP3 (`ee/src/audio/mp3.c`): layer III of MPEG-1, MPEG-2 and 2.5 (8-48 kHz), mid/side and
+intensity stereo, in single floats on the EE's FPU. The Huffman tables and scale factor bands as
+numbers from ffmpeg's data files, the synthesis window layer II's; x^4/3, the IMDCTs' cosines and
+windows made at the first `mx_mp3_init`. Within 1 of 32768 of ffmpeg's float decoder (lame's
+CBR, VBR, joint and plain stereo, mono, 22.05 kHz; shine at 32 kHz; `tests/ps2/mp3.c`). A frame of
+44.1 kHz stereo (26 ms) takes 3.4 ms on the PS2, as layer II: the sound thread's. Not tested:
+intensity stereo and mixed blocks (lame writes neither).
+
+Found on the way in `movie.c`: the sound thread decoded all the sound waiting before it started
+the sound (an AVI has 3 s of it: a jump of 0.7-0.9 s at the start, 0.1 s in a program stream); a
+burst of reads (the first update reads 200 KiB) overflowed the sound's ring while the sound thread
+(below the caller) could not run; and MPEG audio was thrown away as "no frame" when the samples had
+no room (VBR at 48 kHz fills the 3 s): the last second was missing.
+
+Open: an n-VOP that is not after a packed B (a repeated picture) and an empty video chunk (a
+dropped frame) give no picture, so the pictures run ahead of the sound by one; AC-3 and other
+sound (an AVI of a film often has AC-3: it plays without sound); MS MPEG-4 (DIV3) and H.264 are
+refused at the open.
 
 ## Found on the way
 

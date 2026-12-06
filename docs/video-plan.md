@@ -24,7 +24,8 @@ given CLUT. Its limits decide the plan:
 | MPEG-2/MPEG-1 video, I pictures only | IPU alone | measured: 720 x 576 decodes in 5.3 ms (`ipu.md`), so 50/60 a second with time to spare; 1280 x 720 (3600 macroblocks, about 12 ms) into a CT16 frame buffer to be tried |
 | MPEG-2/MPEG-1 with P and B pictures | IPU + EE | MP@ML, 720 x 576 at 25, 720 x 480 at 30 |
 | JPEG (baseline), PNG | EE | any size that fits; not at video rates |
-| MPEG-4, H.264 and later | not planned | no help from the IPU beyond the colour conversion |
+| MPEG-4 part 2 (Xvid, DivX) | done 2026-12-06 (`ee/src/ipu/m4v.c`, in AVI files with MP3: `<mx/movie.h>`) | the EE reads the macroblocks, the IPU does the IDCT: 640x360 in 12 ms, 1280x720 in 40 ms (docs/video-pipeline.md) |
+| H.264 and later | not planned | no help from the IPU beyond the colour conversion |
 
 The 4 MiB of GS memory, not the IPU, ends it: 1280 x 720 fits as CT16 only when decoded
 straight into the buffer shown; 1920 x 1080 does not fit. I pictures only take about 1–1.5

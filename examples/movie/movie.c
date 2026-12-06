@@ -2,13 +2,14 @@
    one. Each frame asks the movie whether a new picture is due and sends the
    picture into the frame's buffer.
 
-     movie.elf host:clip.mpg [times]      (or a video stream alone, .m2v)
+     movie.elf host:clip.mpg [times [seek ms]]  (or .m2v, a video stream alone; or .avi)
 
    Make one with: ffmpeg -i in -vf scale=640:448 -c:v mpeg2video -g 1 -bf 0 -q:v 4 \
                     -c:a pcm_s16be -ar 48000 -ac 2 -f vob -muxrate 20000000 clip.mpg
    (up to 640x512 on a PAL console; 640x384 there for a 16:9 picture).
    Without -g 1 -bf 0 the stream has P and B pictures: smaller, and several
-   times the work to decode (<mx/movie.h>). */
+   times the work to decode (<mx/movie.h>). An AVI as Xvid or DivX make it:
+     ffmpeg -i in -vf scale=640:360 -c:v libxvid -q:v 4 -bf 2 -c:a libmp3lame -b:a 128k clip.avi */
 
 #include <mx/movie.h>
 #include <mx/mx.h>

@@ -11,12 +11,15 @@
 #include <mx/mx.h>
 #include <mx/movie.h>
 #include <mx/mp2.h>
+#include <mx/mp3.h>
 #include <mx/mpegps.h>
 #include <mx/sif.h>
 #include <mx/snd.h>
 #include <mx/string.h>
 #include <mx/vm.h>
 #include <mx/thread.h>
+
+#include "avi.h"
 
 #define READ (64u << 10)       /* a read of the file */
 #define CHUNKS 4               /* reads the thread may be ahead */
@@ -34,7 +37,8 @@ struct mx_movie {
   struct mx_movie_info info;
   struct mx_mpeg mpeg;
   int fd;
-  u8 is_ps, at_end, at_picture, stop;
+  u8 is_ps, is_avi, at_end, at_picture, stop;
+  struct avi avi; /* an AVI: its headers, the chunk being read, its key frames */
 
   /* the video stream, read by the EE (headers) and the DMAC */
   u8 *es;
@@ -84,7 +88,11 @@ struct mx_movie {
   s16 *pcm;
   u32 pcm_rd, pcm_wr; /* frames */
   u32 rate;           /* its samples a second (0: no sound met yet) */
-  struct mx_mp2 mp2;  /* MPEG audio: the decoder, and the stream's bytes before it */
+  struct mx_mp2 mp2;  /* MPEG audio: the decoders, and the stream's bytes before them */
+  struct mx_mp3 mp3d;
+  u8 mp3;             /* bytes that are no frame go to layer III's decoder (an AVI's MP3) */
+  u8 pcm_le, pcm_mono; /* an AVI's PCM: the low byte first, one channel */
+  u32 lpcm_rate;
   u8 mpa[MPA_MAX];
   u32 mpa_have;
   u8 mpa_seen;        /* the file's sound is MPEG audio (else LPCM) */
@@ -110,6 +118,9 @@ struct mx_movie {
 };
 
 static struct mx_movie *ipu_user; /* whose tables the IPU holds */
+
+/* the video's end: sequence_end_code; MPEG-4's visual_object_sequence_end_code */
+#define END_CODE(m) ((m)->mpeg.m4 ? 0xB1 : 0xB7)
 
 /* ---- sound ------------------------------------------------------------------ */
 
@@ -149,33 +160,45 @@ static u32 take_sound(struct mx_movie *m, u8 *out, u32 max) {
   return n;
 }
 
-/* LPCM: 16 bits, the high byte first; whole frames of 4 bytes */
+/* LPCM: 16 bits, the high byte first (a program stream's, 48 kHz stereo)
+   or the low (an AVI's, mono too); whole frames */
 static void get_lpcm(struct mx_movie *m) {
+  u32 fb = m->pcm_mono ? 2 : 4, lo = m->pcm_le;
   for (;;) {
-    u32 have = (m->a_wr - m->a_rd) & ~3u, n = (have < MPA_MAX ? have : MPA_MAX) / 4;
+    u32 have = m->a_wr - m->a_rd, n = (have < MPA_MAX ? have : MPA_MAX) / fb;
     s16 *d = n ? pcm_room(m, n) : 0;
     if (!d)
       return;
-    const u8 *be = m->mpa;
-    take_sound(m, m->mpa, n * 4);
-    for (u32 i = 0; i < n * 2; i++)
-      d[i] = (s16)(be[i * 2] << 8 | be[i * 2 + 1]);
+    const u8 *p = m->mpa;
+    take_sound(m, m->mpa, n * fb);
+    for (u32 i = 0; i < n; i++)
+      for (u32 c = 0; c < 2; c++) {
+        const u8 *b = p + i * fb + (fb == 4 ? c * 2 : 0);
+        d[i * 2 + c] = (s16)(b[lo ^ 1] << 8 | b[lo]);
+      }
     m->pcm_wr += n;
-    m->rate = 48000;
+    m->rate = m->lpcm_rate;
   }
 }
 
 static void pump(struct mx_movie *m);
+static int start_sound(struct mx_movie *m);
 
-/* MPEG audio layer II: whole frames decoded while there is room for them */
+/* MPEG audio, layer II or III by each frame's header: whole frames decoded
+   while there is room for them */
 static void get_mpa(struct mx_movie *m) {
   for (;;) {
     m->mpa_have += take_sound(m, m->mpa + m->mpa_have, MPA_MAX - m->mpa_have);
     u32 at = 0;
+    s16 *d;
     for (;;) {
-      s16 *d = pcm_room(m, MX_MP2_SAMPLES);
-      u32 got = 0, rate = 0,
-          used = d ? mx_mp2_decode(&m->mp2, m->mpa + at, m->mpa_have - at, d, &got, &rate) : 0;
+      d = pcm_room(m, MX_MP2_SAMPLES);
+      u32 got = 0, rate = 0, left = m->mpa_have - at, used = 0;
+      u32 layer = left >= 4 ? mx_mpa_layer(m->mpa + at) : 0;
+      if (d && (layer ? layer == 3 : m->mp3))
+        used = mx_mp3_decode(&m->mp3d, m->mpa + at, left, d, &got, &rate);
+      else if (d)
+        used = mx_mp2_decode(&m->mp2, m->mpa + at, left, d, &got, &rate);
       if (!used)
         break;
       at += used;
@@ -183,10 +206,15 @@ static void get_mpa(struct mx_movie *m) {
         m->pcm_wr += got;
         m->rate = rate;
       }
-      pump(m); /* a frame is 3.4 ms: mxsnd holds a tenth of a second */
+      /* a frame is 3.4 ms: mxsnd holds a tenth of a second. The sound starts
+         as soon as it is asked for, not after all that waits is decoded
+         (3 s of it took the first second of an AVI's sound away) */
+      if (!m->started && m->start_req && m->rate)
+        start_sound(m);
+      pump(m);
     }
-    if (!at && m->mpa_have == MPA_MAX)
-      at = MPA_MAX; /* no frame in all of it: lost */
+    if (!at && d && m->mpa_have == MPA_MAX)
+      at = MPA_MAX; /* no frame in all of it: lost (not when the samples had no room) */
     memmove(m->mpa, m->mpa + at, m->mpa_have - at);
     m->mpa_have -= at;
     if (!at || m->a_wr == m->a_rd)
@@ -293,12 +321,20 @@ static void reader(void *arg) {
   }
 }
 
+/* The sound's ring has room for a read's sound */
+static inline int ring_room(const struct mx_movie *m) { return ABUF - (m->a_wr - m->a_rd) >= READ; }
+
 /* The reader's next piece into es (and pcm). wait: sleep until it has one;
    else only if it has. Returns 0 without one: none ready, no room in es, or
    the file's end was reached before. */
 static int fill(struct mx_movie *m, int wait) {
   if (m->at_end)
     return 0;
+  /* the sound's ring full: the sound thread empties it first (it runs while
+     this one sleeps), when it has room to decode into (else the sound piles
+     up and is lost: the pictures stand still) */
+  while (m->want_sound && m->snd_thread >= 0 && !ring_room(m) && m->pcm_wr - m->pcm_rd + 2 * MX_MP3_SAMPLES < PCM_FRAMES)
+    mx_sleep_us(SND_SLEEP_US);
   if (m->have + READ > m->es_max) {
     /* what lies before pos goes: the rest moves down by whole quadwords, so
        pos keeps its place in one */
@@ -319,7 +355,18 @@ static int fill(struct mx_movie *m, int wait) {
   u32 from = m->have;
   const u8 *c = m->chunk[m->next];
   int n = m->chunk_len[m->next];
-  if (n > 0 && !m->is_ps) {
+  if (n > 0 && m->is_avi) {
+    /* the video's chunks follow each other in es, the sound's go to the sound thread */
+    u32 left = (u32)n, kind, len;
+    const u8 *d;
+    while ((d = avi_take(&m->avi, &c, &left, &kind, &len)))
+      if (kind == AVI_VIDEO && m->have + len <= m->es_max) {
+        memcpy(m->es + m->have, d, len);
+        m->have += len;
+      } else if (kind == AVI_AUDIO) {
+        put_sound(m, d, len);
+      }
+  } else if (n > 0 && !m->is_ps) {
     memcpy(m->es + m->have, c, (u32)n);
     m->have += (u32)n;
   } else if (n > 0) {
@@ -357,7 +404,7 @@ static int fill(struct mx_movie *m, int wait) {
        was cut off, its last picture is lost */
     memset(m->es + m->have, 0, 64);
     m->es[m->have + 2] = 1;
-    m->es[m->have + 3] = 0xB7;
+    m->es[m->have + 3] = END_CODE(m);
     m->have += 4 + MX_MPEG_AHEAD;
     m->at_end = 1;
   }
@@ -373,9 +420,11 @@ static int fill(struct mx_movie *m, int wait) {
    of a second: the samples must be on the EE well before they are heard).
    For the sound only while 8 reads' room stays free: with the buffer full,
    every read moves all that is not decoded yet down (1.4 MB a read of a
-   1080i film took 2 ms of every 16.7 ms field). */
+   1080i film took 2 ms of every 16.7 ms field). Not while the sound's ring
+   is full: the sound thread runs below this one, and a burst of reads
+   (the first: 200 KiB of a PCM AVI's) overflowed it. */
 static void ahead(struct mx_movie *m) {
-  while ((m->have - m->pos < m->ahead ||
+  while (((m->have - m->pos < m->ahead && (!m->want_sound || ring_room(m))) ||
           (m->started && m->pcm_wr - m->pcm_rd < m->rate / 4 && m->a_wr - m->a_rd < ABUF / 2 &&
            m->have - m->pos + 8 * READ < m->es_max)) &&
          fill(m, 0))
@@ -465,6 +514,7 @@ void mx_movie_close(struct mx_movie *m) {
   if (ipu_user == m)
     ipu_user = 0;
   mx_mpeg_free(&m->mpeg);
+  avi_free(&m->avi);
   void *pinned[] = {m->es, m->pix, m->stack, m->frames, m->snd_stack};
   void *paged[] = {m->raw, m->pcm, m->chunk[0], m->abuf, m};
   for (u32 i = 0; i < 5; i++)
@@ -514,6 +564,34 @@ static u32 tail_pts(struct mx_movie *m) {
   return last;
 }
 
+/* An AVI: its headers (read in the reader's memory, before the reader is
+   started), the file from its movi list on, the video's extradata (an
+   MPEG-4 VOL) first in the stream, and its sound. Both start at 0. */
+static int avi_start(struct mx_movie *m) {
+  struct avi *a = &m->avi;
+  if (avi_open(a, m->fd, m->size, m->chunk[0], CHUNKS * READ) < 0)
+    return -1;
+  mx_fio_lseek(m->fd, (int)a->movi, MX_FIO_SEEK_SET);
+  memcpy(m->es, a->extra, a->extra_bytes);
+  m->have = a->extra_bytes;
+  mx_dcache_writeback(m->es, m->have + 64);
+  if (a->astream != 0xFF && (a->a_format == 0x55 || a->a_format == 0x50)) {
+    m->mpa_seen = 1;
+    m->mp3 = a->a_format == 0x55;
+  } else if (a->astream != 0xFF && a->a_format == 1 && a->a_bits == 16 && a->a_channels && a->a_channels <= 2 &&
+             a->a_rate) {
+    m->lpcm_seen = 1;
+    m->pcm_le = 1;
+    m->pcm_mono = a->a_channels == 1;
+    m->lpcm_rate = a->a_rate;
+  } else {
+    a->astream = 0xFF; /* another kind of sound: not played */
+  }
+  m->v_pts = m->a_pts = 0;
+  m->v_pts_set = m->a_pts_set = 1;
+  return 0;
+}
+
 struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   struct mx_movie *m = mx_heap_alloc(mx_heap_paged, sizeof *m, 64);
   if (!m)
@@ -521,6 +599,7 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   memset(m, 0, sizeof *m);
   m->sem_ready = m->sem_free = m->thread = m->snd_thread = -1;
   m->step = 65536;
+  m->lpcm_rate = 48000;
   m->info.rgb16 = (flags & MX_MOVIE_RGB16) != 0;
   m->loop = (flags & MX_MOVIE_LOOP) != 0;
   m->want_sound = !(flags & MX_MOVIE_NO_SOUND);
@@ -532,6 +611,7 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   mx_fio_read(m->fd, head, 4);
   mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
   m->is_ps = head[0] == 0 && head[1] == 0 && head[2] == 1 && head[3] == 0xBA;
+  m->is_avi = head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F';
   m->size = (u32)mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_END);
   mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
 
@@ -553,6 +633,8 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
     m->chunk[i] = m->chunk[0] + i * READ;
   if (m->is_ps)
     m->info.duration_ms = tail_pts(m);
+  if (m->is_avi && avi_start(m) < 0)
+    goto fail;
   /* mxsnd before the reader: its start loads IOP modules through the file
      server, which a standalone program (libmx without VM) does not share
      between threads */
@@ -579,6 +661,10 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   shape(m);
   m->info.mbw = m->mpeg.mbw, m->info.mbh = m->mpeg.mbh;
   m->info.rate_num = m->mpeg.rate_num, m->info.rate_den = m->mpeg.rate_den;
+  if (m->is_avi) { /* the container's rate and length */
+    m->info.rate_num = m->avi.rate_num, m->info.rate_den = m->avi.rate_den;
+    m->info.duration_ms = (u32)((u64)m->avi.frames * m->avi.rate_den * 1000 / m->avi.rate_num);
+  }
   u32 mbs = (u32)m->mpeg.mbw * m->mpeg.mbh;
   m->ahead = mbs > 1620 ? 448u << 10 : 192u << 10;
   /* other pictures than I: look at the second picture's type (it is within
@@ -678,8 +764,15 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   m->a_rd = m->a_wr = 0;
   m->mpa_have = 0;
   mx_mp2_init(&m->mp2);
+  mx_mp3_init(&m->mp3d);
   m->step = 65536;
   m->v_pts_set = m->a_pts_set = 0;
+  if (m->is_avi) { /* from a chunk's start; times as from the file's start (a seek sets its own) */
+    m->avi.hn = m->avi.pad = 0;
+    m->avi.left = 0;
+    m->v_pts = m->a_pts = 0;
+    m->v_pts_set = m->a_pts_set = 1;
+  }
   m->shown = m->played = 0;
   m->running = 0;
   m->cycles = 0;
@@ -689,7 +782,7 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   return reader_start(m);
 }
 
-int mx_movie_rewind(struct mx_movie *m) { return restart(m, 0, 0); }
+int mx_movie_rewind(struct mx_movie *m) { return restart(m, m->is_avi ? m->avi.movi : 0, 0); }
 
 u32 mx_movie_time_ms(const struct mx_movie *m) {
   return m->t0_ms + (m->info.rate_num ? (u32)((u64)m->shown * m->info.rate_den * 1000 / m->info.rate_num) : 0);
@@ -710,20 +803,46 @@ static s32 land(struct mx_movie *m, u32 at) {
   return (s32)m->t0_ms;
 }
 
+/* An AVI: from the key frame at or before ms, by its index; the sound's
+   time there from the index too. The time landed on in ms, or -1 (from the
+   start then). */
+static s32 avi_land(struct mx_movie *m, u32 ms) {
+  struct avi *a = &m->avi;
+  struct avi_key k;
+  u32 frame = (u32)((u64)ms * a->rate_num / (a->rate_den * 1000ull));
+  sound_stop(m);
+  reader_stop(m); /* the index is read in the reader's memory */
+  if (avi_key(a, m->fd, m->chunk[0], CHUNKS * READ, frame, &k) < 0) {
+    restart(m, a->movi, 0);
+    return -1;
+  }
+  if (restart(m, k.offset, 0) < 0)
+    return -1;
+  m->v_pts = (u32)((u64)k.frame * a->rate_den * 90000 / a->rate_num);
+  m->a_pts = avi_audio_pts(a, &k);
+  m->t0_ms = m->v_pts / 90;
+  return (s32)m->t0_ms;
+}
+
 int mx_movie_seek(struct mx_movie *m, u32 ms) {
   u32 dur = m->info.duration_ms;
-  if (!m->is_ps || !dur || !m->size)
+  if ((!m->is_ps && !m->is_avi) || !dur || !m->size)
     return -1;
   if (ms >= dur)
     ms = dur - 1;
-  /* by the mean rate of the file; then once more with the error found */
-  u32 at = (u32)((u64)m->size * ms / dur);
-  s32 t = land(m, at);
-  if (t >= 0 && (t > (s32)ms + 300 || t < (s32)ms - 300)) {
-    s32 err = (s32)ms - t;
-    s32 d = (s32)((s64)m->size * err / (s32)dur);
-    u32 b = d < 0 && (u32)-d > at ? 0 : at + (u32)d;
-    t = land(m, b < m->size ? b : m->size - 1);
+  s32 t;
+  if (m->is_avi) {
+    t = avi_land(m, ms);
+  } else {
+    /* by the mean rate of the file; then once more with the error found */
+    u32 at = (u32)((u64)m->size * ms / dur);
+    t = land(m, at);
+    if (t >= 0 && (t > (s32)ms + 300 || t < (s32)ms - 300)) {
+      s32 err = (s32)ms - t;
+      s32 d = (s32)((s64)m->size * err / (s32)dur);
+      u32 b = d < 0 && (u32)-d > at ? 0 : at + (u32)d;
+      t = land(m, b < m->size ? b : m->size - 1);
+    }
   }
   m->paused = 0;
   if (t < 0)
@@ -870,7 +989,7 @@ static int step(struct mx_movie *m, int limited, u32 until) {
         m->have = m->pos; /* nothing more to decode: the end's turn */
         if (m->have + 4 + MX_MPEG_AHEAD <= m->es_max) {
           memset(m->es + m->have, 0, 4 + MX_MPEG_AHEAD);
-          m->es[m->have + 2] = 1, m->es[m->have + 3] = 0xB7;
+          m->es[m->have + 2] = 1, m->es[m->have + 3] = END_CODE(m);
           mx_dcache_writeback(m->es + (m->have & ~63u), 128);
           m->have += 4 + MX_MPEG_AHEAD;
         }
