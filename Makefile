@@ -150,6 +150,16 @@ $(MOVIE_EXAMPLES): $(LIBK) $(HERE)/ee/ld/maxsdk-vm.ld
 # the beam example is read from a TV: on the PS2, so under the kernel
 $(OUT)/examples/beam.elf: MX_TARGET = mxos
 $(OUT)/examples/beam.elf: $(LIBK) $(HERE)/ee/ld/maxsdk-vm.ld
+# bump mapping by CLUT on the GS, tessellation and displacement on VU1: MXOS programs
+GFX_EXAMPLES = $(OUT)/examples/bump.elf $(OUT)/examples/tess.elf $(OUT)/examples/displace.elf
+$(GFX_EXAMPLES): MX_TARGET = mxos
+$(GFX_EXAMPLES): $(LIBK) $(HERE)/ee/ld/maxsdk-vm.ld
+# bump's materials (examples/bump/mkmat.py), embedded
+$(OUT)/examples/bump.elf: CFLAGS += -Wno-c23-extensions
+$(OUT)/examples/bump.elf: $(wildcard $(HERE)/examples/bump/*.png)
+# displace's wall (examples/displace/mkwall.py), embedded
+$(OUT)/examples/displace.elf: CFLAGS += -Wno-c23-extensions
+$(OUT)/examples/displace.elf: $(HERE)/examples/displace/wall.png
 # tests/ps2/mpeg.c: its streams (tools/mpeg-fixtures.sh), embedded
 $(OUT)/tests/mpeg.elf: CFLAGS += -Wno-c23-extensions
 $(OUT)/tests/mpeg.elf: $(wildcard $(HERE)/tests/ps2/data/mpeg_*)

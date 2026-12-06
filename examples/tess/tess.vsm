@@ -1,0 +1,256 @@
+; VU1 tessellation (examples/tess): one bicubic Bezier patch per program,
+; evaluated at (N + 1) x (N + 1) points, lit (diffuse and a highlight),
+; projected, and sent to the GS as N triangle strips, an XGKICK each. The EE
+; sends 16 control points; all the vertices are made here.
+;
+; Data memory, quadwords:
+;   0        GIF tag of a strip (PACKED, RGBAQ XYZ2, EOP, the primitive; NLOOP
+;            set here)
+;   1-4      matrix columns: P = c0 x + c1 y + c2 z + c3; P.xy / P.w are GS
+;            coordinates in pixels (2048 at the centre), P.z / P.w the Z / 16
+;   5        light direction in object space (xyz, unit, towards the light)
+;   6        light colour (xyz), w 0
+;   7        ambient (xyz), w 128 (the alpha)
+;   8        x: N (1-16), y: a strip's NLOOP | EOP (2 (N + 1) | 0x8000)
+;   9        the half vector (light and view) in object space, unit
+;   10       the highlight's colour (xyz, 0-255), w 0
+;   11       the colour's top: 255, 255, 255, 128
+;   12-28    B(t_i): the four cubic Bernstein weights at t_i = i / N
+;   29-45    B(e_i): at e_i = t_i kept within [0.02, 0.98]
+;   46-62    B'(e_i): their derivatives
+;   64, 88   the VIF's double buffer (BASE 64, OFFSET 24), a patch:
+;              0      material colour (xyz, 0-255), w 1
+;              1-16   control point P[k][l] at 1 + 4 k + l (k along u, l along v)
+;   112-123  the patch's columns at the row's v = t_j (k = 0-3):
+;              C_k = sum_l B_l(t_j) P[k][l], E_k with B(e_j), D_k with B'(e_j)
+;   128, 162 two rows of points (RGBAQ, XYZ2 each), by turns: the row before
+;            and this one
+;   196, 268 two strip packets, by turns (vi15: the last one used), so a strip
+;            is built while the GIF sends the one before
+;
+; A point at (t_i, t_j): P = sum_k B_k(t_i) C_k; the normal is the cross
+; product of dP/du = sum_k B'_k(e_i) E_k and dP/dv = sum_k B_k(e_i) D_k,
+; taken a little inside the patch (e), where no edge of it is one point (the
+; teapot's lid and bottom have such edges). The colour is
+; min(255, material * (ambient + light max(0, N.L)) + highlight max(0, N.H)^32).
+; Each row is computed once; a strip copies its two rows into a packet.
+	.section .vutext, "ax", @progbits
+	.globl tess_vu
+tess_vu:
+	nop                             xtop vi01
+	nop                             ilw.x vi02, 8(vi00)
+	nop                             ilw.y vi03, 8(vi00)
+	nop                             lq.xyzw vf28, 1(vi00)
+	nop                             lq.xyzw vf29, 2(vi00)
+	nop                             lq.xyzw vf30, 3(vi00)
+	nop                             lq.xyzw vf31, 4(vi00)
+	nop                             lq.xyzw vf27, 5(vi00)
+	nop                             lq.xyzw vf26, 9(vi00)
+	nop                             lq.xyzw vf23, 10(vi00)
+	nop                             lq.xyzw vf19, 11(vi00)
+	nop                             lq.xyzw vf01, 6(vi00)
+	nop                             lq.xyzw vf02, 7(vi00)
+	nop                             lq.xyzw vf03, 0(vi01)
+	nop                             lq.xyzw vf09, 0(vi00)
+	mul.xyzw vf25, vf03, vf01       iaddiu vi08, vi00, 128
+	mul.xyzw vf24, vf03, vf02       iaddiu vi09, vi00, 162
+	nop                             iaddiu vi04, vi00, 0
+	nop                             move.w vf17, vf00
+; row j = 0 .. N (vi04): its columns, then its points into vi09
+row:
+	nop                             iaddiu vi06, vi04, 12
+	nop                             lq.xyzw vf05, 0(vi06)
+	nop                             lq.xyzw vf06, 17(vi06)
+	nop                             lq.xyzw vf07, 34(vi06)
+	nop                             lq.xyz vf01, 1(vi01)
+	nop                             lq.xyz vf02, 2(vi01)
+	nop                             lq.xyz vf03, 3(vi01)
+	nop                             lq.xyz vf04, 4(vi01)
+	mulax.xyz ACC, vf01, vf05x      nop
+	madday.xyz ACC, vf02, vf05y     nop
+	maddaz.xyz ACC, vf03, vf05z     nop
+	maddw.xyz vf10, vf04, vf05w     nop
+	mulax.xyz ACC, vf01, vf06x      nop
+	madday.xyz ACC, vf02, vf06y     nop
+	maddaz.xyz ACC, vf03, vf06z     nop
+	maddw.xyz vf11, vf04, vf06w     nop
+	mulax.xyz ACC, vf01, vf07x      nop
+	madday.xyz ACC, vf02, vf07y     nop
+	maddaz.xyz ACC, vf03, vf07z     nop
+	maddw.xyz vf12, vf04, vf07w     nop
+	nop                             sq.xyz vf10, 112(vi00)
+	nop                             sq.xyz vf11, 116(vi00)
+	nop                             sq.xyz vf12, 120(vi00)
+	nop                             lq.xyz vf01, 5(vi01)
+	nop                             lq.xyz vf02, 6(vi01)
+	nop                             lq.xyz vf03, 7(vi01)
+	nop                             lq.xyz vf04, 8(vi01)
+	mulax.xyz ACC, vf01, vf05x      nop
+	madday.xyz ACC, vf02, vf05y     nop
+	maddaz.xyz ACC, vf03, vf05z     nop
+	maddw.xyz vf10, vf04, vf05w     nop
+	mulax.xyz ACC, vf01, vf06x      nop
+	madday.xyz ACC, vf02, vf06y     nop
+	maddaz.xyz ACC, vf03, vf06z     nop
+	maddw.xyz vf11, vf04, vf06w     nop
+	mulax.xyz ACC, vf01, vf07x      nop
+	madday.xyz ACC, vf02, vf07y     nop
+	maddaz.xyz ACC, vf03, vf07z     nop
+	maddw.xyz vf12, vf04, vf07w     nop
+	nop                             sq.xyz vf10, 113(vi00)
+	nop                             sq.xyz vf11, 117(vi00)
+	nop                             sq.xyz vf12, 121(vi00)
+	nop                             lq.xyz vf01, 9(vi01)
+	nop                             lq.xyz vf02, 10(vi01)
+	nop                             lq.xyz vf03, 11(vi01)
+	nop                             lq.xyz vf04, 12(vi01)
+	mulax.xyz ACC, vf01, vf05x      nop
+	madday.xyz ACC, vf02, vf05y     nop
+	maddaz.xyz ACC, vf03, vf05z     nop
+	maddw.xyz vf10, vf04, vf05w     nop
+	mulax.xyz ACC, vf01, vf06x      nop
+	madday.xyz ACC, vf02, vf06y     nop
+	maddaz.xyz ACC, vf03, vf06z     nop
+	maddw.xyz vf11, vf04, vf06w     nop
+	mulax.xyz ACC, vf01, vf07x      nop
+	madday.xyz ACC, vf02, vf07y     nop
+	maddaz.xyz ACC, vf03, vf07z     nop
+	maddw.xyz vf12, vf04, vf07w     nop
+	nop                             sq.xyz vf10, 114(vi00)
+	nop                             sq.xyz vf11, 118(vi00)
+	nop                             sq.xyz vf12, 122(vi00)
+	nop                             lq.xyz vf01, 13(vi01)
+	nop                             lq.xyz vf02, 14(vi01)
+	nop                             lq.xyz vf03, 15(vi01)
+	nop                             lq.xyz vf04, 16(vi01)
+	mulax.xyz ACC, vf01, vf05x      nop
+	madday.xyz ACC, vf02, vf05y     nop
+	maddaz.xyz ACC, vf03, vf05z     nop
+	maddw.xyz vf10, vf04, vf05w     nop
+	mulax.xyz ACC, vf01, vf06x      nop
+	madday.xyz ACC, vf02, vf06y     nop
+	maddaz.xyz ACC, vf03, vf06z     nop
+	maddw.xyz vf11, vf04, vf06w     nop
+	mulax.xyz ACC, vf01, vf07x      nop
+	madday.xyz ACC, vf02, vf07y     nop
+	maddaz.xyz ACC, vf03, vf07z     nop
+	maddw.xyz vf12, vf04, vf07w     nop
+	nop                             sq.xyz vf10, 115(vi00)
+	nop                             sq.xyz vf11, 119(vi00)
+	nop                             sq.xyz vf12, 123(vi00)
+	nop                             iaddiu vi07, vi00, 12
+	nop                             iaddiu vi10, vi09, 0
+	nop                             iaddiu vi11, vi02, 1
+point:
+	nop                             isubiu vi11, vi11, 1
+	nop                             lq.xyzw vf05, 0(vi07)
+	nop                             lq.xyzw vf06, 17(vi07)
+	nop                             lq.xyzw vf07, 34(vi07)
+	nop                             lq.xyz vf01, 112(vi00)
+	nop                             lq.xyz vf02, 113(vi00)
+	nop                             lq.xyz vf03, 114(vi00)
+	nop                             lq.xyz vf04, 115(vi00)
+	nop                             lq.xyz vf10, 116(vi00)
+	nop                             lq.xyz vf11, 117(vi00)
+	nop                             lq.xyz vf12, 118(vi00)
+	nop                             lq.xyz vf13, 119(vi00)
+; P (vf20), dP/du (vf21)
+	mulax.xyz ACC, vf01, vf05x      nop
+	madday.xyz ACC, vf02, vf05y     nop
+	maddaz.xyz ACC, vf03, vf05z     nop
+	maddw.xyz vf20, vf04, vf05w     nop
+	nop                             lq.xyz vf01, 120(vi00)
+	nop                             lq.xyz vf02, 121(vi00)
+	nop                             lq.xyz vf03, 122(vi00)
+	nop                             lq.xyz vf04, 123(vi00)
+	mulax.xyz ACC, vf10, vf07x      nop
+	madday.xyz ACC, vf11, vf07y     nop
+	maddaz.xyz ACC, vf12, vf07z     nop
+	maddw.xyz vf21, vf13, vf07w     nop
+; dP/dv (vf22), the normal (vf14)
+	mulax.xyz ACC, vf01, vf06x      nop
+	madday.xyz ACC, vf02, vf06y     nop
+	maddaz.xyz ACC, vf03, vf06z     nop
+	maddw.xyz vf22, vf04, vf06w     nop
+	opmula.xyz ACC, vf21, vf22      nop
+	opmsub.xyz vf14, vf22, vf21     nop
+	mul.xyz vf15, vf14, vf14        nop
+	addy.x vf15, vf15, vf15y        nop
+	addz.x vf15, vf15, vf15z        nop
+	mulax.xyzw ACC, vf28, vf20x     rsqrt Q, vf00w, vf15x
+	madday.xyzw ACC, vf29, vf20y    nop
+	maddaz.xyzw ACC, vf30, vf20z    nop
+	maddw.xyzw vf16, vf31, vf00w    nop
+	nop                             waitq
+	mulq.xyz vf14, vf14, Q          div Q, vf00w, vf16w
+	mul.xyz vf15, vf14, vf27        nop
+	mul.xyz vf18, vf14, vf26        nop
+	addy.x vf15, vf15, vf15y        nop
+	addy.x vf18, vf18, vf18y        nop
+	addz.x vf15, vf15, vf15z        nop
+	addz.x vf18, vf18, vf18z        nop
+	max.x vf15, vf15, vf00          nop
+	max.x vf18, vf18, vf00          nop
+	mul.x vf18, vf18, vf18          nop
+	mul.x vf18, vf18, vf18          nop
+	mul.x vf18, vf18, vf18          nop
+	mul.x vf18, vf18, vf18          nop
+	mul.x vf18, vf18, vf18          nop
+	mulax.xyzw ACC, vf25, vf15x     nop
+	maddax.xyzw ACC, vf23, vf18x    nop
+	maddw.xyzw vf15, vf24, vf00w    nop
+	mini.xyzw vf15, vf15, vf19      nop
+	ftoi0.xyzw vf15, vf15           waitq
+	mulq.xyz vf16, vf16, Q          nop
+	ftoi4.xyz vf17, vf16            nop
+	nop                             sq.xyzw vf15, 0(vi10)
+	nop                             sq.xyzw vf17, 1(vi10)
+	nop                             iaddiu vi07, vi07, 1
+	nop                             ibne vi11, vi00, point
+	nop                             iaddiu vi10, vi10, 2
+; from the second row on: the strip of the row before (vi08) and this one
+	nop                             ibeq vi04, vi00, next
+	nop                             nop
+	nop                             iaddiu vi12, vi00, 196
+	nop                             nop
+	nop                             ibeq vi15, vi12, use_b
+	nop                             nop
+	nop                             b chosen
+	nop                             iaddiu vi15, vi00, 196
+use_b:
+	nop                             iaddiu vi15, vi00, 268
+chosen:
+	nop                             sq.xyzw vf09, 0(vi15)
+	nop                             isw.x vi03, 0(vi15)
+	nop                             iaddiu vi13, vi15, 1
+	nop                             iaddiu vi10, vi08, 0
+	nop                             iaddiu vi14, vi09, 0
+	nop                             iaddiu vi11, vi02, 1
+copy:
+	nop                             lq.xyzw vf01, 0(vi10)
+	nop                             lq.xyzw vf02, 1(vi10)
+	nop                             lq.xyzw vf03, 0(vi14)
+	nop                             lq.xyzw vf04, 1(vi14)
+	nop                             isubiu vi11, vi11, 1
+	nop                             sq.xyzw vf01, 0(vi13)
+	nop                             sq.xyzw vf02, 1(vi13)
+	nop                             sq.xyzw vf03, 2(vi13)
+	nop                             sq.xyzw vf04, 3(vi13)
+	nop                             iaddiu vi10, vi10, 2
+	nop                             iaddiu vi14, vi14, 2
+	nop                             ibne vi11, vi00, copy
+	nop                             iaddiu vi13, vi13, 4
+	nop                             xgkick vi15
+next:
+	nop                             iaddiu vi10, vi08, 0
+	nop                             iaddiu vi08, vi09, 0
+	nop                             iaddiu vi09, vi10, 0
+	nop                             iaddiu vi04, vi04, 1
+	nop                             isub vi14, vi02, vi04
+	nop                             nop
+	nop                             ibgez vi14, row
+	nop                             nop
+	nop[e]                          nop
+	nop                             nop
+	.globl tess_vu_end
+tess_vu_end:

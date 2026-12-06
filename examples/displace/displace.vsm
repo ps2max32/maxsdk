@@ -1,0 +1,189 @@
+; VU1 displacement mapping (examples/displace): one patch of a wall per
+; program, (N + 1) x (N + 1) points of a height map. Each point is moved out
+; of the wall along its normal by its height times the scale of this frame,
+; gets the normal of the displaced surface (from the height's gradient), is
+; lit and projected. The patch's N triangle strips (textured: ST, RGBAQ,
+; XYZ2) are kept, and go to the GS three times, each after a packet of GS
+; registers of the header: the colour texture, then the normal map with its
+; CLUT of the frame (the fine relief, multiplied into the picture: its alpha
+; times the point's light), then the highlight (added). The point's colour
+; serves all three: RGB the highlight's window, A the light.
+;
+; Data memory, quadwords:
+;   0        GIF tag of a strip (PACKED, ST RGBAQ XYZ2, the primitive; NLOOP
+;            and EOP set here)
+;   1-4      matrix columns: P = c0 x + c1 y + c2 z + c3; P.xy / P.w are GS
+;            coordinates in pixels (2048 at the centre), P.z / P.w the Z / 16
+;   5        light direction in object space (xyz, unit, towards the light)
+;   6        0, 0, 0, the light's alpha (N.L 1)
+;   7        0, 0, 0, the ambient's alpha
+;   8        x: N (1-8), y: a strip's NLOOP (2 (N + 1)), w: NLOOP | EOP
+;   9        the half vector (light and view) in object space, unit
+;   10       the highlight window's colour (xyz), w 0
+;   11       the colour's top: 255, 255, 255, 255
+;   12       the wall's normal times the height scale (a height of 32767 moves
+;            a point by the scale)
+;   13, 14   the wall's u and v directions times the scale / 512 (the
+;            gradients are 512 per unit of height a unit of length)
+;   15       the wall's normal (unit)
+;   16-18    GS registers of pass 1 (an A+D packet with EOP), 19-21 of pass
+;            2, 22-24 of pass 3
+;   25, 111  the VIF's double buffer (BASE 25, OFFSET 86), a patch:
+;              0      its first point (xyz)
+;              1      the step to the next point of a row (xyz), w: the
+;                     texture's s step
+;              2      the step to the next row (xyz), w: the t step
+;              3      the first point's texture coordinates s, t, 1, 0
+;              4-84   the points, row after row: height, its gradient along
+;                     u and along v, 0 (16-bit integers, unpacked V4_16)
+;   197, 224 two rows of points (ST, RGBAQ, XYZ2 each), by turns: the row
+;            before and this one
+;   251      the patch's strips, one after the other (the last with EOP)
+;
+; RGB = 128 max(0, N.H)^4 (the window of the CLUT's highlights), A = min(255,
+; ambient + light max(0, N.L)).
+	.section .vutext, "ax", @progbits
+	.globl displace_vu
+displace_vu:
+; pass 1's registers first: this waits until the GIF has sent the strips of
+; the patch before, which this one's overwrite
+	nop                             iaddiu vi12, vi00, 16
+	nop                             xtop vi01
+	nop                             xgkick vi12
+	nop                             ilw.x vi02, 8(vi00)
+	nop                             ilw.y vi03, 8(vi00)
+	nop                             ilw.w vi06, 8(vi00)
+	nop                             iaddiu vi15, vi00, 251
+	nop                             lq.xyzw vf28, 1(vi00)
+	nop                             lq.xyzw vf29, 2(vi00)
+	nop                             lq.xyzw vf30, 3(vi00)
+	nop                             lq.xyzw vf31, 4(vi00)
+	nop                             lq.xyzw vf27, 5(vi00)
+	nop                             lq.xyzw vf25, 6(vi00)
+	nop                             lq.xyzw vf24, 7(vi00)
+	nop                             lq.xyzw vf26, 9(vi00)
+	nop                             lq.xyzw vf23, 10(vi00)
+	nop                             lq.xyzw vf22, 11(vi00)
+	nop                             lq.xyzw vf21, 12(vi00)
+	nop                             lq.xyzw vf20, 13(vi00)
+	nop                             lq.xyzw vf19, 14(vi00)
+	nop                             lq.xyzw vf18, 15(vi00)
+	nop                             lq.xyzw vf09, 0(vi00)
+	nop                             lq.xyzw vf01, 0(vi01)
+	nop                             lq.xyzw vf02, 1(vi01)
+	nop                             lq.xyzw vf03, 2(vi01)
+	nop                             lq.xyzw vf04, 3(vi01)
+; the texture's steps: vf06 = (ds, 0, 0, 0), vf07 = (0, dt, 0, 0)
+	sub.xyzw vf06, vf00, vf00       iaddiu vi05, vi01, 4
+	sub.xyzw vf07, vf00, vf00       iaddiu vi08, vi00, 197
+	addw.x vf06, vf06, vf02w        iaddiu vi09, vi00, 224
+	addw.y vf07, vf07, vf03w        iaddiu vi04, vi00, 0
+	nop                             move.w vf16, vf00
+; row j = 0 .. N (vi04): its points into vi09
+row:
+	nop                             move.xyz vf10, vf01
+	nop                             move.xyzw vf11, vf04
+	nop                             iaddiu vi10, vi09, 0
+	nop                             iaddiu vi11, vi02, 1
+point:
+	nop                             lq.xyz vf12, 0(vi05)
+	nop                             isubiu vi11, vi11, 1
+	nop                             nop
+	nop                             nop
+	itof0.xyz vf12, vf12            nop
+; the point moved out by its height (vf13); the normal (vf14)
+	mulx.xyz vf13, vf21, vf12x      nop
+	mulay.xyz ACC, vf20, vf12y      nop
+	maddz.xyz vf14, vf19, vf12z     nop
+	add.xyz vf13, vf13, vf10        nop
+	sub.xyz vf14, vf18, vf14        nop
+	mul.xyz vf15, vf14, vf14        nop
+	addy.x vf15, vf15, vf15y        nop
+	addz.x vf15, vf15, vf15z        nop
+	mulax.xyzw ACC, vf28, vf13x     rsqrt Q, vf00w, vf15x
+	madday.xyzw ACC, vf29, vf13y    nop
+	maddaz.xyzw ACC, vf30, vf13z    nop
+	maddw.xyzw vf17, vf31, vf00w    nop
+	nop                             waitq
+	mulq.xyz vf14, vf14, Q          div Q, vf00w, vf17w
+; light
+	mul.xyz vf15, vf14, vf27        nop
+	mul.xyz vf05, vf14, vf26        nop
+	addy.x vf15, vf15, vf15y        nop
+	addy.x vf05, vf05, vf05y        nop
+	addz.x vf15, vf15, vf15z        nop
+	addz.x vf05, vf05, vf05z        nop
+	max.x vf15, vf15, vf00          nop
+	max.x vf05, vf05, vf00          nop
+	mul.x vf05, vf05, vf05          nop
+	mul.x vf05, vf05, vf05          nop
+	mulax.xyzw ACC, vf25, vf15x     nop
+	maddax.xyzw ACC, vf23, vf05x    nop
+	maddw.xyzw vf15, vf24, vf00w    nop
+	mini.xyzw vf15, vf15, vf22      nop
+	ftoi0.xyzw vf15, vf15           waitq
+; projected; the texture's s q, t q, q
+	mulq.xyz vf17, vf17, Q          nop
+	mulq.xyz vf08, vf11, Q          nop
+	ftoi4.xyz vf16, vf17            nop
+	add.xyz vf10, vf10, vf02        sq.xyzw vf08, 0(vi10)
+	add.xy vf11, vf11, vf06         sq.xyzw vf15, 1(vi10)
+	nop                             sq.xyzw vf16, 2(vi10)
+	nop                             iaddiu vi05, vi05, 1
+	nop                             ibne vi11, vi00, point
+	nop                             iaddiu vi10, vi10, 3
+; from the second row on: the strip of the row before (vi08) and this one,
+; at vi15 (the last, of row N, with EOP)
+	nop                             ibeq vi04, vi00, next
+	nop                             nop
+	nop                             sq.xyzw vf09, 0(vi15)
+	nop                             ibne vi04, vi02, mid
+	nop                             isw.x vi03, 0(vi15)
+	nop                             isw.x vi06, 0(vi15)
+mid:
+	nop                             iaddiu vi13, vi15, 1
+	nop                             iaddiu vi10, vi08, 0
+	nop                             iaddiu vi14, vi09, 0
+	nop                             iaddiu vi11, vi02, 1
+copy:
+	nop                             lq.xyzw vf12, 0(vi10)
+	nop                             lq.xyzw vf13, 1(vi10)
+	nop                             lq.xyzw vf14, 2(vi10)
+	nop                             lq.xyzw vf15, 0(vi14)
+	nop                             lq.xyzw vf05, 1(vi14)
+	nop                             lq.xyzw vf08, 2(vi14)
+	nop                             isubiu vi11, vi11, 1
+	nop                             sq.xyzw vf12, 0(vi13)
+	nop                             sq.xyzw vf13, 1(vi13)
+	nop                             sq.xyzw vf14, 2(vi13)
+	nop                             sq.xyzw vf15, 3(vi13)
+	nop                             sq.xyzw vf05, 4(vi13)
+	nop                             sq.xyzw vf08, 5(vi13)
+	nop                             iaddiu vi10, vi10, 3
+	nop                             iaddiu vi14, vi14, 3
+	nop                             ibne vi11, vi00, copy
+	nop                             iaddiu vi13, vi13, 6
+	nop                             iaddiu vi15, vi13, 0
+next:
+	nop                             iaddiu vi10, vi08, 0
+	nop                             iaddiu vi08, vi09, 0
+	nop                             iaddiu vi09, vi10, 0
+	add.xyz vf01, vf01, vf03        iaddiu vi04, vi04, 1
+	add.xy vf04, vf04, vf07         isub vi14, vi02, vi04
+	nop                             nop
+	nop                             ibgez vi14, row
+	nop                             nop
+; the strips three times: after pass 1's registers (sent at the start), after
+; pass 2's, after pass 3's
+	nop                             iaddiu vi12, vi00, 251
+	nop                             iaddiu vi13, vi00, 19
+	nop                             iaddiu vi14, vi00, 22
+	nop                             xgkick vi12
+	nop                             xgkick vi13
+	nop                             xgkick vi12
+	nop                             xgkick vi14
+	nop                             xgkick vi12
+	nop[e]                          nop
+	nop                             nop
+	.globl displace_vu_end
+displace_vu_end:
