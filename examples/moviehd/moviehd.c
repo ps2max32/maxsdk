@@ -30,6 +30,10 @@
    It prints what the steps take and how far the film fell behind. */
 
 #include <mx/display.h>
+#include <mx/dma.h>
+#include <mx/emit.h>
+#include <mx/mem.h>
+#include <mx/rt.h>
 #include <mx/movie.h>
 #include <mx/mx.h>
 #include <mx/video.h>
@@ -155,6 +159,24 @@ int main(int argc, char **argv) {
   struct mx_display d, dh[2]; /* fields: dh[half] shows that half */
   mx_display_init(&d, &rt);
   dh[0] = dh[1] = d;
+  /* the buffer black, all of it (both halves for fields): what a picture
+     smaller than the screen leaves is otherwise whatever GS memory held */
+  {
+    struct mx_rt all = rt;
+    all.h = H;
+    u64 *pkt = mx_dma_alloc(16 * 16), *c = pkt + 2;
+    c = mx_e_ad(mx_e_ad_tag(c, 1, 0), MX_GS_REG_TEST_1, mx_gs_test(0, 0, 0, 0, 0, 0, 1, 1)); /* Z always */
+    c = mx_rt_e_env(c, &all, 0, 0);
+    c = mx_rt_e_clear(c, &all, 0, 0, 0, 0, 1);
+    u32 qw = (u32)(c - pkt) / 2 - 1;
+    pkt[0] = mx_dmatag(MX_TAG_END, qw, MX_PADDR_NONE, 0);
+    pkt[1] = 0;
+    mx_dcache_writeback(pkt, (qw + 1) * 16);
+    mx_dma_chain(MX_CH_GIF, pkt, 0);
+    while (mx_dma_busy(MX_CH_GIF))
+      mx_sleep_us(50);
+    mx_dma_free(pkt);
+  }
   dh[1].c[1].dby = FH;
 
   /* A picture: decoded while the one before is on the screen; sent from the
