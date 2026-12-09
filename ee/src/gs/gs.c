@@ -21,7 +21,9 @@ struct mx_gs mx_gs;
 /* write a display's registers (with interrupts off or from a handler). The
    registers of a circuit that is off are not written: it keeps its last
    (valid) rectangle, as zeros there are not a valid picture. */
-static void apply(const struct mx_display *d) {
+static void apply_mask(const struct mx_display *d, u32 show);
+static void apply(const struct mx_display *d) { apply_mask(d, 0); }
+static void apply_mask(const struct mx_display *d, u32 show) {
   static const u32 reg[MX_DISP_NREGS] = {MX_GS_PMODE,   MX_GS_DISPFB1,  MX_GS_DISPLAY1,
                                          MX_GS_DISPFB2, MX_GS_DISPLAY2, MX_GS_BGCOLOR};
   u64 r[MX_DISP_NREGS];
@@ -38,7 +40,7 @@ static void apply(const struct mx_display *d) {
   /* under mx-kernel 7 the kernel writes them: it keeps circuit 1 while its
      home menu is shown */
   if (mx__kernel && mx__kernel->version >= 7)
-    mx__kernel->gs_display(r, mask);
+    mx__kernel->gs_display(r, mask | show);
   else
     for (int i = 0; i < MX_DISP_NREGS; i++)
       if (mask >> i & 1)
@@ -46,14 +48,22 @@ static void apply(const struct mx_display *d) {
   mx_gs.shown_fbp = d->c[1].on ? d->c[1].fbp : d->c[0].fbp;
 }
 
+/* a finished frame shown: the picture is there (MX_DISP_SHOW, kernel
+   version 65: the display on, also when it is the buffer shown already) */
 static void show(u32 frame) {
   if (mx_gs.ndisp)
-    apply(&mx_gs.disp[frame % mx_gs.ndisp]);
+    apply_mask(&mx_gs.disp[frame % mx_gs.ndisp], MX_DISP_SHOW);
 }
 
 void mx_display_apply(const struct mx_display *d) {
   int was = mx_di();
   apply(d);
+  mx_irq_restore(was);
+}
+
+void mx_display_apply_shown(const struct mx_display *d) {
+  int was = mx_di();
+  apply_mask(d, MX_DISP_SHOW);
   mx_irq_restore(was);
 }
 
@@ -105,6 +115,10 @@ u32 mx_video_field(void) {
 
 void mx_vram_reset(void) {
   mx_vram_clear();
+#ifdef MX_KERNEL
+  /* libmxk: the OS's pages (<mx/osd.h>), never a program's */
+  mx_vram_take(MX_VRAM_OS_PAGE, MX_VRAM_OS_PAGES, MX_VRAM_OS);
+#endif
   mx_gs.vram = mx_gs.tbp = 0;
 }
 
@@ -221,7 +235,7 @@ static MX_IRQ_FN void vsync_irq(void *arg) {
   mx_trace(MX_TR_VSYNC, (u16)mx_gs.vsync);
   present_release();
   if (mx_gs.pending) {
-    apply(mx_gs.pending);
+    apply_mask(mx_gs.pending, MX_DISP_SHOW); /* mx_display_show: a picture that is ready */
     mx_gs.pending = 0;
   }
   /* show the newest finished frame */
@@ -252,6 +266,8 @@ static int crtc_set(const struct mx_video_mode *m) {
   c.ffmd = m->ffmd;
   if (mx__crtc_set)
     return mx__crtc_set(&c);
+  if (mx__kernel && mx__kernel->version >= 65)
+    return mx__kernel->video_set(&c);
   if (mx__kernel && mx__kernel->version >= 22)
     return mx__kernel->crtc_set(&c);
   return -1;
@@ -271,7 +287,12 @@ static int crt(const struct mx_video_mode *m) {
   mx_video = *m;
   mx_gs.hz = m->hz;
   MX_R32(MX_GIF_CTRL) = (u32)MX_BIT(GIF_CTRL_RST);
-  CSR = MX_BIT(GS_CSR_RESET);
+  /* kernel version 65: the GS reset is the kernel's, done only when the mode
+     changes (video_set; in the kernel its mx__crtc_set): the same mode as
+     the TV has goes on without a break in the picture */
+  int kernel_video = mx__crtc_set || (mx__kernel && mx__kernel->version >= 65);
+  if (!kernel_video)
+    CSR = MX_BIT(GS_CSR_RESET);
   MX_R64(MX_GS_IMR) = mx__gs_imr = 0xFF00; /* write only: no BIOS GsPutIMR */
   if (crtc_set(m)) {
 #ifdef MX_KERNEL
@@ -282,7 +303,7 @@ static int crt(const struct mx_video_mode *m) {
     mx_bios_set_gs_crt(m->interlace, m->code, m->ffmd);
 #endif
   }
-  if (m->interlace)
+  if (m->interlace && !kernel_video)
     MX_R64(MX_GS_SMODE2) = MX_SET(GS_SMODE2_INT, 1) | MX_SET(GS_SMODE2_FFMD, m->ffmd);
   if (mx__kernel && mx__kernel->version >= 7)
     mx__kernel->gs_mode(m);

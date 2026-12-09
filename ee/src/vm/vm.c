@@ -199,6 +199,7 @@ static struct {
      a core's large pages finds fewer pages in its way */
   u32 free_hint;
   u32 moves; /* pages moved out of a run's way (vacate) */
+  u32 st_live_freed; /* mx__vm_space_free of a space that was live again (mx__vm_live_freed) */
   int dbit;
   int fd;
   u32 nslots;
@@ -1052,6 +1053,23 @@ void mx__vm_space_switch(struct vm_space *n) {
 }
 
 struct vm_space *mx__vm_space_now(void) { return vs; }
+/* the space of number id (mx__vm_space_id), 0 when there is none (freed):
+   the kernel's choice at a switch of threads, interrupts off */
+struct vm_space *mx__vm_space_by_id(u32 id) { return id < MAX_SPACES ? spaces[id] : 0; }
+/* spaces freed while live again after mx__vm_space_free's start (a bug of
+   the kernel's: its process ran meanwhile), for the kernel's log */
+u32 mx__vm_live_freed(void) { return vm.st_live_freed; }
+/* address spaces in use besides the first (MAX_SPACES - 1 at most), and their
+   numbers as bits, for the kernel's log */
+u32 mx__vm_spaces_used(u32 *bits) {
+  u32 n = 0, b = 0;
+  for (u32 i = 1; i < MAX_SPACES; i++)
+    if (spaces[i])
+      n++, b |= 1u << i;
+  if (bits)
+    *bits = b;
+  return n;
+}
 
 /* A space's program asks for a swap file while the VM has none (a program
    without one turned it on): that one, for all spaces, from now (mx OS plan
@@ -1178,8 +1196,15 @@ static void res_forget(u32 space) {
 /* A space not current any more goes: its frames back to the pool (its
    pages are dropped, their swap slots unused from now), its tables freed. */
 void mx__vm_space_free(struct vm_space *n) {
-  if (!n || n == vs || n == &space0)
+  if (!n || n == &space0)
     return;
+  /* live (the kernel's thread that frees it ran last in it): the first
+     space live from here (kernel version 67: a space kept because it was
+     live was never freed, its frames lost) */
+  int was0 = mx_di();
+  if (n == vs)
+    mx__vm_space_switch(&space0);
+  mx_irq_restore(was0);
   lock();
   /* the writer has a page of it on its way to the swap file: after that */
   while (wspace == n) {
@@ -1202,6 +1227,8 @@ void mx__vm_space_free(struct vm_space *n) {
   }
   res_forget(n->id); /* its resident files: their frames go below */
   int was = mx_di();
+  if (n == vs) /* live again meanwhile: a caller's bug (its process must not run in it any more) */
+    mx__vm_space_switch(&space0), vm.st_live_freed++;
   for (u32 i = 0; i < NTRANSIT; i++)
     if (transit[i].s == n) {
       vm.page_of[transit[i].f] = 0;

@@ -18,10 +18,11 @@
 #include <mx/video.h>
 #include <mx/proc.h>
 #include <mx/msg.h>
+#include <mx/osd.h>
 #include <mx/vm.h>
 
 #define MX_KERNEL_MAGIC 0x4c4e524bu /* "KRNL" */
-#define MX_KERNEL_VERSION 64
+#define MX_KERNEL_VERSION 67
 /* the PT_NOTE of a libmxk program (src/base/kstubs.c): name "MXK", this type,
    the version, the address of its mx__core_off */
 #define MXK_NOTE_TYPE 1
@@ -190,12 +191,14 @@ struct mxk_services {
   /* version 7: the display and the home menu (docs/mx-os-plan.md, step 1).
      gs_display: the display registers (PMODE, DISPFB1, DISPLAY1, DISPFB2,
      DISPLAY2, BGCOLOR: MX_DISP_*) whose bit is set in mask, which the kernel
-     writes and keeps (also from interrupt handlers); gs_mode: the video mode
-     after SetGsCrt. home_wanted: the GS memory pages the home menu wants
-     (0: none asked for), at a frame boundary; home_run: the menu, in the
-     caller's thread, with the GS idle and pages page .. page + pages - 1 of
-     GS memory lent to it (page ~0u: none, the menu is not shown). Returns
-     1 when the program is to end, 0 to go on. */
+     writes and keeps (also from interrupt handlers; version 65: the display
+     stays off after a start or a switch to the front until the program's
+     first picture: a change of DISPFB, or MX_DISP_SHOW in mask); gs_mode: the video mode
+     after SetGsCrt. home_wanted: nonzero when the home button was pressed,
+     at a frame boundary; home_run: then, in the caller's thread with the GS
+     idle: the shell or the manager told (version 65: no menu of the
+     kernel's, no GS memory lent: page ~0u, pages 0). Returns 1 when the
+     program is to end, 0 to go on. */
   void (*gs_display)(const u64 *regs, u32 mask);
   void (*gs_mode)(const struct mx_video_mode *m);
   u32 (*home_wanted)(void);
@@ -348,6 +351,24 @@ struct mxk_services {
   int (*front_take)(int id);
   int (*front_claim)(void);
   int (*front_release)(void);
+  /* version 65: the video mode the program opens its screen in: the kernel
+     writes the timing only when it is not the one the TV has (no GS reset, no
+     PLL reset, no encoder for the same mode; libmxk no longer resets the GS
+     itself), and keeps the display off at a change of mode */
+  int (*video_set)(const struct mx_crtc *c);
+  /* version 65: the OS's picture on read circuit 1 (<mx/osd.h>). osd_load:
+     the caller's picture at physical address k->phys into the canvas, read
+     until osd_loaded passes its number; the number, 0 while one waits, or
+     -1. osd_frame: libmxk's frame pipeline at each frame's start, 1 with an
+     upload for this frame's stream; osd_ready: that frame is done.
+     osd_loaded, osd_view and osd_screen as mx_osd_loaded, mx_osd_view and
+     mx_osd_screen. */
+  int (*osd_load)(const struct mx_osd_k *k);
+  int (*osd_frame)(struct mx_osd_up *u);
+  void (*osd_ready)(u32 seq);
+  u32 (*osd_loaded)(void);
+  int (*osd_view)(const struct mx_osd_view *v);
+  int (*osd_screen)(struct mx_osd_screen *s);
 };
 int mx__iop_write_phys(u32 iop, u32 src, u32 size);
 /* the kernel's own writer of the CRTC timing, used by mx_video_set in it

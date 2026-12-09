@@ -12,8 +12,11 @@
 #define MX_VRAM_BLOCKS (MX_VRAM_PAGES * 32)
 
 /* owners of a page */
-/* MX_VRAM_KERNEL: lent to the kernel (its home menu: ee/src/gs/home.c) */
-enum { MX_VRAM_FREE = 0, MX_VRAM_FIXED = 1, MX_VRAM_CACHE = 2, MX_VRAM_APP = 3, MX_VRAM_KERNEL = 4 };
+/* MX_VRAM_OS: the OS's (kernel version 65, <mx/osd.h>): its notices' picture,
+   the top MX_VRAM_OS_PAGES pages; mx_vram_reset of libmxk takes them */
+enum { MX_VRAM_FREE = 0, MX_VRAM_FIXED = 1, MX_VRAM_CACHE = 2, MX_VRAM_APP = 3, MX_VRAM_OS = 4 };
+#define MX_VRAM_OS_PAGES 8
+#define MX_VRAM_OS_PAGE (MX_VRAM_PAGES - MX_VRAM_OS_PAGES)
 
 /* Every page free (mx_vram_reset does this and more). */
 void mx_vram_clear(void);

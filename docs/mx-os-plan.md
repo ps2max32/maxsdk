@@ -1276,6 +1276,208 @@ the terminal's job control or Android's activity manager.
 Each part updates kernel.md and mx-os.md, and step 7's timedemo is run after parts 3 and 4 (a
 process in the background beside a game).
 
+### Step 10: the screen is the OS's
+
+Decided 2026-12-07 (user): the display is managed by the OS, as Linux does with DRM/KMS, GBM and
+EGL, with a small part of GS memory for the OS's own notifications (a pad plugged in, a battery
+low). The OS sets the video mode; programs use it (or another mode the OS offers) and do not
+change it; going from the shell to a game in the same mode shows no change of mode and no
+stripes.
+
+**Today (kernel 64).** The kernel writes the CRTC timing (`kvideo.c`) and keeps each process's
+display registers (`gs_display`). A program's start resets the GS and writes the timing again,
+also when the mode is the same, and turns the display on before its first picture: the
+television syncs again and shows stripes for a frame. At every program's end the kernel's
+console sets the mode up again (`con_init` → `mx_gs_init_video`, a GS reset and the timing) and
+shows itself, also when the shell takes the front back at once. Circuit 1 is the home menu's
+(lent pages, `ee/src/gs/home.c`, kept from step 1) and `mx_gs_smooth`'s.
+
+**As Linux does it.** Only the master (the compositor) sets a mode; a mode set to the mode
+already there is no change (no resync). A client shows a buffer by a page flip: nothing is on
+the screen before its first flip. The console (fbcon) shows only while no master has the
+screen. Planes: the hardware puts a cursor or overlay over the main picture, set apart from it.
+
+**The design (option D with a fixed reservation, option 1).**
+1. **Mode.** The kernel writes the timing only when it is not the one the television has
+   (`video_set`, kernel 65). A program does not reset the GS for a mode: libmxk's own reset and
+   SMODE2 go.
+2. **Present.** After a start and after each change of front the display stays off (PMODE's
+   circuits off) until the front's first picture: a change of DISPFB (a flip), or
+   `MX_DISP_SHOW` for a picture without a flip (one buffer: the debug screen, beam racing,
+   hires). Every program is built against this kernel (no fallback for older ones: they stay
+   black).
+3. **The console as fbcon.** The kernel's console draws only while no process has the screen:
+   at a program's end the front goes to its parent (the shell) without a GS reset or a mode
+   write, and the console is not shown. It is shown when nothing comes to the front (no shell,
+   a host run, a crash), in the mode the television has.
+4. **Planes.** Read circuit 2 is the front program's, read circuit 1 the OS's. A program does
+   not set circuit 1 (the kernel masks EN1 and DISPFB1/DISPLAY1 out of `gs_display`).
+   Circuit 1 shows only its own rectangle (DISPLAY1), blended by its own alpha (PMODE MMOD=0,
+   SLBG=0); outside it OUT2 is shown as it is (the GS manual 5.2.3 says this for circuit 2's
+   alpha; checked on the PS2 first).
+   - `mx_gs_smooth` (circuit 1 over circuit 2, half a pixel off; only `apps/model` uses it)
+     is turned off by the kernel while a notification is on, and on again after it.
+   - The home menu's lent pages and its overlay on circuit 1 go (step 5 had already planned
+     this); home is the shell's.
+5. **GS memory: a fixed reservation.** The top of GS memory belongs to the OS: 8 pages
+   (64 KiB, pages 504-511) at most, 2 pages (16 KiB) if 10b shows that a program needs them.
+   `mx_vram_reset` marks them with an owner of their own (`MX_VRAM_OS`, in place of
+   `MX_VRAM_KERNEL`); render targets, `mx_vram_alloc_at`, hires and the texture cache's ring
+   never get them. A program sees 504 pages in place of 512. No allocator in the kernel: the
+   kernel hands out the rest at once, and libmxk divides it as now (per buffer in the kernel
+   would cost nothing in time, but would fragment and gives nothing back at a change of front).
+   - What fits: 256 × 64 in CT32 (8 pages, alpha per pixel for soft edges), or 256 × 32 in CT16
+     (2 pages, alpha 0 or 1). Circuit 1's MAGH/MAGV make it larger on the screen, DISPLAY1
+     places it.
+6. **The notification's picture.** The shell (it has the design: toasts) draws the picture on
+   the EE into a small buffer of its memory and gives it to the kernel with a place and a time
+   (`mx_notify_show`, a kernel call; a port message is not needed). The shell does not draw on
+   the GS while a game is in front.
+   - The upload: at the front program's next frame boundary libmxk's frame pipeline sees the
+     kernel's flag (one word read, no call when nothing is pending) and calls the kernel. The
+     kernel then sends the picture to the OS's pages by an IMAGE transfer (PATH3) while the
+     GIF is idle, and turns circuit 1 on. The program's drawing state is not touched: only
+     BITBLTBUF, TRXPOS, TRXREG and TRXDIR change, which every upload of libmxk sets itself.
+   - A program without the frame pipeline (one buffer, beam racing) gets the upload from its
+     `MX_DISP_SHOW` or from the vblank of the kernel when it is between frames; that is
+     decided in 10c.
+   - The kernel turns circuit 1 off when the time is over. One picture at a time; a new one
+     replaces it.
+
+**Sub-steps, each on the PS2 with a television (the .11).**
+- 10a: mode and present (points 1-3): kernel 65 as built and tried from RAM on 2026-12-07
+  (shell, Quake 1 and 2 without a change of mode), with the console fixed (point 3), kernel.md
+  and mx-os.md. All programs on the cards and sticks rebuilt.
+- 10b: the reservation (point 5): measure the GS memory of the largest users first (Quake 3 at
+  1080i, hires, PCSX's 1024 × 512, the shell at 1080i); `MX_VRAM_OS`, the masks of point 4.
+- 10c: the notification (point 6) with a test program that shows one over a running game;
+  `mx_gs_smooth` off while it is on.
+- 10d: the shell's side (MXSHELL session): a pad plugged in, a battery low, a background job
+  done, as notifications over a game.
+
+State 2026-12-07: built as kernel version 65 (kernel.md). 10a: as planned; the console is hidden
+at a program's end and drawn only when nothing comes to the front (with a manager the display
+stays off until the next picture). 10b: 8 pages (504-511); beam racing at 1080i and 720p (CT16)
+ends near page 450, render targets start at 0, the texture cache takes what is free. 10c: the
+picture stays in the caller's pinned memory, read by DMA (a 64 KiB copy in the kernel's .bss
+left its heap too small: the IOP's start hung); a program without the frame pipeline shows none
+(the notice waits for one that has it, however long). The kernel's home menu is gone. Tests:
+`k107_osd` (PCSX2), `k108_osdtv` (the .11: 61 frames a second with and without notices). 10d:
+MXSHELL's `notes_over_game` (toast.c). On the .11 the cards were soft (a 640-wide picture
+enlarged 3 × at 1080i) and the shell's own toast showed beside the kernel's after a game: the
+user chose (A) the shell draws the card at the place and scale it wants within the same 8 pages,
+in CT32 or CT16 (twice the pixels, one alpha bit), with `mx_osd_state` and `mx_osd_screen`; not
+(B) the shell drawing into the game's frame (one GS, shared registers and CLUT that the game's
+packets write and nobody can read back, context 2 in use by render targets and beam racing, no
+whole frame in beam racing). The shell hides the kernel's notice when it is in front again.
+Then (2026-12-08) the kernel's notice became a canvas and a window, at the user's wish that the
+shell decides what is shown and for how long (the shell as display manager), also a loading
+picture over the black between the shell and a game: `mx_osd_load` (a picture into the OS's
+pages, in the front program's frame stream), `mx_osd_view` (the rectangle shown, its place,
+scale and alpha: display registers only, so the shell moves, fades or animates it without GS
+traffic, also beside the game) and `MX_EVENT_PICTURE` to the owner at the front program's first
+picture; the kernel's time (`ms`, `mx_osd_state`) is gone. An animation costs the shell a run
+beside the game per step: fine while a game loads; a list of windows the kernel steps through by
+itself only if that is needed later.
+Found meanwhile: maxsdk's ring (MFIFO) frame pipeline hangs
+on PCSX2's interpreter at its second frame, at HEAD too (k64_homepic); chain mode runs.
+
+### Step 11: priorities chosen by the programs
+
+**Why.** The shell's notice over Quake 1 on the PS2 never went off (2026-12-08): the shell's
+thread that ends it (`mx_sleep_us`, then `mx_osd_view` off) never ran, because since kernel
+version 57 a thread of a process not in front runs only when every thread of the front waits
+(ksched.c's `rank`, "the front first"), and Quake 1 never waits. On PCSX2 the fake game waits for
+its vsync each frame, so the shell got its turn there. The service is the one exception
+(`ksched_service`, its threads rank as the front's). Everything the shell does beside a game
+(the notice, a loading picture's animation, a pad's battery warning) is hit the same way.
+
+**Decided (user, 2026-12-08).** No fixed rules in the kernel about who runs before whom: the
+kernel orders all threads by their priority alone, as an OS does, and each program chooses its
+threads' priorities by design. A process beside may run a small thread of high priority that
+sleeps nearly always, as an interrupt service routine. The front-first rule and the service's
+exception go. Chosen with it:
+- **1a:** the programs keep the order themselves. A program beside that would compute at the
+  main threads' priority lowers itself (the shell, as front manager, sets its main thread to
+  the background band when it gives the front away and back when it takes it). The kernel does
+  not cap a process beside.
+- **2, a resident budget:** what such a handler thread runs and reads stays resident while its
+  process is beside, so that it runs on time; the rest of the process stays pageable (step 6).
+  The budget is small and checked, as Linux's `mlock` against `RLIMIT_MEMLOCK`.
+
+**The bands** (a lower number runs first; no time slicing; equal priorities in the order they
+became ready):
+
+| Priority | For | Today → then |
+|---|---|---|
+| 0–15 | the kernel's threads | VM writer and pager 0, 1 (stay); command thread 20 → 8 |
+| 16–31 | system handlers: short, asleep nearly always, resident | MXLINK's threads 40 → 24; the shell's notice and event threads (now main − 1) |
+| 32–63 | a program's own time-critical threads | the games' sound threads (main − 1 = 63, stay) |
+| 64 | a program's main thread (the default) | stays |
+| 65–127 | background work | the store's downloads, the shell's main thread while beside |
+| 255 | the idle thread | stays |
+
+The kernel keeps one right, as Linux's `RLIMIT_RTPRIO`: priorities 0–15 are the kernel's (a
+program's thread asking for one is refused), and 16–31 are for the processes the kernel itself
+started as service or shell (`ptab`'s `service` and `shell`); any other process is refused
+there. 32–127 are every program's.
+
+**Parts** (each built, tested and committed on its own, with kernel.md and mx-os.md):
+1. **Kernel.** `rank` becomes the priority alone (the idle thread last); `ksched_service` and
+   the front-first rule go. `k_create_thread` and `k_change_thread_priority` check the right
+   (−1 for a band the process may not use). The command thread to 8. `kproc_handler_enter`
+   stays: a process beside registers no interrupt handlers of its own; its handler is a thread.
+2. **maxsdk.** `<mx/thread.h>`: the bands as constants (`MX_PRIO_HANDLER`, `MX_PRIO_RT`,
+   `MX_PRIO_MAIN`, `MX_PRIO_BACKGROUND`) and the rules above in its comment. `mx_thread_start`
+   refuses what the kernel refuses.
+3. **The resident budget.** What stays resident beside now: the core's interrupt part and the
+   thread stacks (vm.md, "The core's two parts"). A handler thread's code and data go there:
+   `MX_RESIDENT_FN` / `MX_RESIDENT_DATA` (the interrupt part's sections), and
+   `tools/pinned-check.py` follows such a function's calls as it does an `MX_IRQ_FN`'s (what it
+   calls must be resident, libmxk's `mx_sleep_us` and `mx_osd_view` included, else the link
+   fails). First measure the interrupt part of the shell and of MXLINK (`mx_proc_memory`: core
+   − fast), then set the budget by those numbers; the kernel's log says each process's resident
+   part when it leaves the front, and `k69_procmem` checks it against the budget.
+4. **MXLINK.** Its threads to 24 (they sleep but for the host's packets: as before the service's
+   exception, now by their own priority).
+5. **The shell** (MXSHELL's part, handed over with the API): its notice and event threads in
+   16–31 and resident; its main thread to the background band while it is not in front, back at
+   `mx_front_take`; downloads and other work beside in 65–127.
+6. **Tests.** `k97_prio` is rewritten: a process beside at 100 takes no moment of the front's 64
+   while that counts; a thread beside at 40 that sleeps 20 ms at a time wakes on time (about 50
+   wakes a second) while the front never waits; a program's thread asking for 10 or 20 is
+   refused. Again: k31 (vm32_side), k32 (vm33_msg), vm38, k69, k97, k106, k107 on PCSX2; then on
+   a PS2 (a kernel on the card, with the user's approval): Quake 1 from the shell with a notice
+   that goes off, MXLINK answering during a game, and Quake 1's timedemo with and without the
+   shell beside (step 7: at most 4 %).
+
+State (2026-12-08): parts 1 and 2 built as kernel version 66, with the host link at 24 (part 4).
+`rank` alone was not enough: the old order had hidden three races of a process beside against
+the command thread (a front switch's held process, an end during a switch, the process list's
+two passes) and a test that relied on it (kernel.md, version 66). On PCSX2 34 runs of the
+process tests pass (k29-k49, k58, k69, k75, k92-k107, k96's four, vm32, vm34, vm38); those
+that fail there fail the same with the old order (k50, k51, k52, k55, k56, k65, k72, k77: the
+home button, frames on the interpreter, a shell config). On a SCPH-90006 (kernel 66 booted once
+from its card, 2026-12-09) the same 35 runs pass, with k97 three times. Next: part 3 (the
+resident budget), the Quake 1 check with MXSHELL's shell.
+
+Found with MXSHELL's shell on that PS2 (2026-12-09), done before part 3:
+- `ps2client reset` after a host's program left the text screen: a restart with the IOP reset
+  took the system folder (a USB stick) as there before the stick came back, and found no shell.
+  The restart waits for it as the boot does (kernel.md, version 66).
+- The shell's 1080i picture flickered at Play: its spawn of a converter parked it while the
+  child was loaded in front (its strips' timer out for about 200 ms). Kernel version 67: a spawn
+  is started beside, the caller stays in front (kernel.md, version 67; `k99_bg`).
+
+A rule for programs that MXSHELL's part 5 met (2026-12-08): nothing at a lower priority than a
+handler's takes a lock the handler needs. The shell's main thread at 65 held the lock of the
+notice's handler, the game at 64 kept it from running, and the handler waited 2 s (priority
+inversion; the kernel has no priority inheritance).
+
+Open: a thread beside in 16–63 that does not sleep takes the CPU from the front; by decision 1a
+that is the program's fault, not the kernel's to prevent. If that is ever needed, a watchdog
+that reports such a thread (not a rule that orders it).
+
 ### Not planned
 
 - **Windows** (steps 3 and 4 of the first plan): programs drawing into render targets

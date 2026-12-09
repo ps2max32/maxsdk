@@ -242,7 +242,7 @@ int main(int argc, char **argv) {
         sent_late++; /* its vblank passed while it was sent */
       mx_display_show(&dh[half]); /* from its vblank */
     } else if (!pictures)
-      mx_display_apply(&d); /* the first picture is in the buffer */
+      mx_display_apply_shown(&d); /* the first picture is in the buffer: the display on (one buffer, no flips) */
     pictures++;
     if (pictures > 48) {
       if (in->sound_behind_ms < behind_min)

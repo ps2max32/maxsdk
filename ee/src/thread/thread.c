@@ -83,8 +83,11 @@ int mx_thread_start(void (*fn)(void *), void *arg, void *stack, u32 bytes, int p
   tp.gp = gp;
   tp.initial_priority = prio;
   int id = mx_bios_create_thread(&tp);
-  if (id < 0 || id >= MAX_THREADS)
+  if (id < 0 || id >= MAX_THREADS) {
+    /* a priority the process may not use (the kernel's right), or no slot */
+    mx_sema_delete(s->ended);
     return -1;
+  }
   started[id] = s;
   mx__threads_started = 1;
   if (mx_bios_start_thread(id, s) < 0)

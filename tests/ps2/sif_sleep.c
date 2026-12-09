@@ -32,7 +32,7 @@ int main(void) {
     buf[i] = (u8)(i * 7);
   CHECK_EQ(mx_fio_write(fd, buf, sizeof buf), 0);
 
-  mx_thread_set_prio(mx_thread_self(), 30);
+  mx_thread_set_prio(mx_thread_self(), 33);
   int t = mx_thread_start(busy, 0, tstack, sizeof tstack, 40); /* lower: runs when main waits */
   CHECK(t >= 0);
 

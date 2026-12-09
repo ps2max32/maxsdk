@@ -64,14 +64,19 @@ static int after(int r, int dropped) {
     mx__frame_lost();
   return r;
 }
+/* kernel version 67: a spawn is started beside, the caller stays in front
+   (its graphics and sound go on); mx_front_give yields */
+static int spawn_yield(void) {
+  return mx__kernel && mx__kernel->version >= 67 ? 0 : yield();
+}
 int mx_proc_spawn(int argc, const char *args, u32 args_len, const char *swap) {
   mx_debug_flush();
-  int d = yield();
+  int d = spawn_yield();
   return after(CALLV(14, proc_spawn, (argc, args, args_len, swap)), d);
 }
 int mx_proc_spawn_in(const char *dir, int argc, const char *args, u32 args_len, const char *swap) {
   mx_debug_flush();
-  int d = yield();
+  int d = spawn_yield();
   return after(CALLV(40, proc_spawn_in, (dir, argc, args, args_len, swap)), d);
 }
 #ifdef MX_KERNEL
@@ -90,7 +95,7 @@ int mx_proc_front(int id) {
 }
 int mx_proc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap) {
   mx_debug_flush();
-  int d = yield();
+  int d = spawn_yield();
   return after(CALLV(59, proc_spawn_bg, (dir ? dir : "", argc, args, args_len, swap)), d);
 }
 int mx_front_give(int id) {

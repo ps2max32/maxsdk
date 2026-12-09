@@ -62,8 +62,16 @@ void mx_display_regs(const struct mx_video_mode *m, const struct mx_display *d,
 u32 mx_circuit_magh(const struct mx_video_mode *m, const struct mx_circuit *c);
 u32 mx_circuit_magv(const struct mx_video_mode *m, const struct mx_circuit *c);
 
-/* Write d's registers now (they are write-only: mx_gs.dregs keeps them). */
+/* Write d's registers now (they are write-only: mx_gs.dregs keeps them).
+   Under MXOS (kernel version 65) the display stays off after the program's
+   start or its return to the front until its first picture: the first
+   change of the buffer shown (a flip). */
 void mx_display_apply(const struct mx_display *d);
+/* The same, for a picture that is ready while no flip comes (one buffer: the
+   debug screen, beam racing): the display on now. */
+void mx_display_apply_shown(const struct mx_display *d);
+/* gs_display's mask bit (<mx/kernel.h>): the picture is ready, the display on */
+#define MX_DISP_SHOW (1u << 31)
 /* Write them at the next vblank. d must stay valid until then. */
 void mx_display_show(const struct mx_display *d);
 

@@ -3,12 +3,26 @@
      k99_bg.elf   (status 0 expected) this one (A) starts B in the
        background: A is in front again at once, B's main runs beside it from
        its first line (it tells A its state then), sends A ten counts 50 ms
-       apart and ends with 6. */
+       apart and ends with 6. A's timer (every 2 ms, at interrupt level, as
+       a beam racing's strips) goes on while B starts: A never leaves the
+       front for B's start (kernel version 67). */
 #include "t.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
 #include <mx/string.h>
+#include <mx/timer.h>
+
+/* A's timer: its longest gap between two ticks */
+static volatile u32 ticks MX_IRQ_DATA, last_tick MX_IRQ_DATA, gap_max MX_IRQ_DATA;
+MX_IRQ_FN static void tick(void *arg) {
+  (void)arg;
+  u32 now = mx_count();
+  if (ticks && now - last_tick > gap_max)
+    gap_max = now - last_tick;
+  last_tick = now;
+  ticks++;
+}
 
 static int state_of(int proc) {
   static struct mx_proc_info p[8];
@@ -41,6 +55,10 @@ int main(int argc, char **argv) {
   u32 n = (u32)strlen(argv[0]) + 1;
   memcpy(args, argv[0], n);
   memcpy(args + n, "b", 2);
+  int tid = mx_timer_add(2000, 2000, tick, 0);
+  CHECK(tid > 0);
+  mx_sleep_us(20000);
+  gap_max = 0;
   int b = mx_proc_spawn_bg(0, 2, args, n + 2, 0);
   CHECK(b > 0);
   int w = 0;
@@ -72,7 +90,10 @@ int main(int argc, char **argv) {
     CHECK_EQ(state_of(me), MX_PROC_FRONT);
     mx_msg_reply(id, &counts, sizeof counts);
   }
-  mx_printf("k99: B's state at its main %u, %u counts, its end %d\n", first, counts, st);
+  mx_timer_remove(tid);
+  mx_printf("k99: B's state at its main %u, %u counts, its end %d; A's timer: %u ticks, its "
+            "longest gap %u us\n", first, counts, st, ticks, gap_max / (MX_EE_HZ / 1000000));
+  CHECK(gap_max < 5 * (MX_EE_HZ / 1000)); /* A in front all along */
   CHECK_EQ(first, MX_PROC_BESIDE);
   CHECK_EQ(counts, 10);
   CHECK_EQ(st, 6);

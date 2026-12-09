@@ -283,8 +283,16 @@ void mx__main(void) {
               (u32)(uintptr_t)__stack_size >> 10);
     mx_exit(255);
   }
-  mx_vif_reset(0);
-  mx_vif_reset(1);
+#ifdef MX_KERNEL
+  /* kernel version 67: one started beside (every spawn) leaves the VIFs to
+     the one in front, whose drawing goes on meanwhile */
+  if (!(mx__kernel && mx__kernel->version >= 67 && mx__kernel->proc_in_front &&
+        !mx__kernel->proc_in_front()))
+#endif
+  {
+    mx_vif_reset(0);
+    mx_vif_reset(1);
+  }
   mx_ei();
   /* VM before the constructors, so their malloc is in it already */
   if (mx__vm_image()) {

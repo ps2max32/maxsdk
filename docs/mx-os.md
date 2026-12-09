@@ -104,7 +104,11 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
 - Notifications (`<mx/notify.h>`): the kernel keeps the last 32 and adds its own (a device came
   or went, a controller came or went or its battery is low, the swap file); any program adds one
   with `mx_notify`. The shell shows them (`mx_notify_read`, `MX_EVENT_NOTIFY`); over a running
-  game only after plan step 5. `MX_EVENT_PAD` tells of a controller's change. The controller ports
+  game as an OS notice (kernel version 65, `<mx/osd.h>`: the shell draws the card on the EE and
+  loads it into the OS's canvas, which the game uploads in its own frame stream; the kernel shows
+  the window the shell sets on read circuit 1 over the game, for as long as the shell wants; the
+  shell also shows a loading picture that way until a game's first picture, `MX_EVENT_PICTURE`).
+  `MX_EVENT_PAD` tells of a controller's change. The controller ports
   (SIO2) are watched while a program has them open (`mx_pad_init`), USB and Bluetooth pads always.
 - The swap file (`mx_swap_set`, `mx_swap_info`; the shell only): attached when its device is
   there, at the boot or when it comes, never waited for. Notifications: created, in use (urgent:
@@ -138,8 +142,9 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   falls back to `mc0:/MXOS/MXSHELL.ELF`).
   It is a role, not a file name: the kernel starts it when nothing else
   is in front and brings it in front at the home button, and `mx_proc_list` marks it
-  (`MX_PROC_SHELL`; a service `MX_PROC_SERVICE`). Without a shell to go back to and without the
-  home menu (a program not on maxsdk's frame pipeline) the home button does nothing (version 46).
+  (`MX_PROC_SHELL`; a service `MX_PROC_SERVICE`). Without a shell to go back to, and for a program
+  not on maxsdk's frame pipeline, the home button does nothing (version 46; since version 65 the
+  kernel has no menu of its own).
   Since version 64 a front manager (`mx_front_manager`, the shell once it is one) gets the home
   button as `MX_EVENT_HOME` and decides: the kernel switches nothing, and the game waits at its
   frame boundary until the manager has taken the front and given it back.
@@ -303,10 +308,15 @@ Retail PS2s have 32 MiB; never count on more.
     table (8 entries) until its parent has it (`mx_proc_wait`), was told (`MX_EVENT_END`) or
     ended; with the table full of the living and such zombies a start fails (-1, as fork's
     EAGAIN). Only the program in front starts one in front; one beside whose child has just
-    ended waits until it is in front again, then starts. Since version 57 the threads of a
-    process not in front run only when all of the front's (and the kernel's) wait, whatever
-    their priority (as Linux's SCHED_IDLE): a program beside or in the background gets the rest
-    of each frame of a game that waits for its vsync, and nothing of one that never waits.
+    ended waits until it is in front again, then starts. Since version 66 the threads of all
+    processes, in front or not, are ordered by their priority alone, and each program chooses
+    its threads' priorities by design (`<mx/thread.h>`'s bands): 16-31 for the service's and
+    the shell's short handlers (they sleep nearly always: a notice's end, the host's packets),
+    32-63 a program's time-critical threads, 64 a main thread, 65-127 background work; 0-15 are
+    the kernel's. A program not in front that has work to do lowers it to 65-127 or waits: a
+    thread at 16-64 that keeps computing beside a game takes the CPU from the game. A child
+    runs beside from its start, before it is given the front. (From version 57 to 65 a process
+    not in front ran only when all of the front's threads waited.)
     `mx_front_give(id)` (version 58) gives the front to another process and goes on beside it
     (`mx_proc_front` pauses the caller); when that one ends, the giver is in front again.
     Since version 61 there is no such history: when the program in front ends its starter has
@@ -316,7 +326,10 @@ Retail PS2s have 32 MiB; never count on more.
     claim it back after their wait. No switch pauses the one that loses the front (only the
     home button pauses the game): it goes on beside.
     `mx_proc_spawn_bg` (version 59) starts a program in the background: it runs beside the
-    caller from the first line of its main, and the caller stays in front. Since version 60 one
+    caller from the first line of its main, and the caller stays in front. Since version 67 every
+    spawn is started beside, its start-up included (the kernel loads it without the front): the
+    caller never leaves the front for it, its interrupt handlers and timers (a beam racing's strips)
+    go on, and the start-up of one beside leaves the VIFs to the one in front. Since version 60 one
     process may be the front's manager (`mx_front_manager`, as Linux's logind): it moves the front
     (`mx_front_take`); a program gives it up with `mx_front_release` (to the manager; without
     one the front is free, since version 61) and `mx_front_claim` takes it (the manager, or without one an
@@ -339,7 +352,12 @@ Retail PS2s have 32 MiB; never count on more.
 8. **Graphics are yours**: full control of GS, VIF, VU and DMA, but the display registers (PMODE,
    DISPFB, DISPLAY, BGCOLOR) only through maxsdk (`<mx/display.h>`, `mx_gs_*`): under `libmxk` the
    kernel writes them (`kernel.md`). Prefer beam racing for memory
-   (`<mx/hires.h>`).
+   (`<mx/hires.h>`). The screen is the OS's (kernel version 65): the video mode is the system's
+   (`mx_screen_*`), and the kernel writes the timing only when it changes, so a game in the
+   shell's mode follows it without the TV syncing again. Nothing is shown before your first
+   picture (a flip, or `mx_display_apply_shown` for one buffer). The top 8 pages of GS memory
+   (504-511, `MX_VRAM_OS`) and read circuit 1 while the OS's window is on are the OS's: `mx_vram_*` never
+   hands those pages out; do not write there with your own addresses.
 9. **A pad is all there is.** Every prompt must work without a keyboard: Cross confirms where an
    engine asks for `Y`. Quit must be reachable from the menu.
 10. **Saves and configs** go next to the ELF, by relative path, also when the game data is
@@ -365,9 +383,10 @@ from an interrupt); `mx_timer_claim` lends a whole EE timer for a clock of its o
 
 Provided for every program: the home button (`MX_PAD_HOME`: a USB pad's PS button; on a SIO2 pad
 Select + Start + L1 + R1 held together, which the program then gets as the home button, not as
-those four) opens the kernel's home menu (resume, the pad's settings, quit) for a `libmxk`
-program on maxsdk's frame pipeline; for another program it does nothing (since kernel version 46;
-before, it ended the program: a game without a shell to go back to ended at a press). Since kernel version 25, when the
+those four) brings the shell (or the front's manager) in front for a `libmxk` program on maxsdk's
+frame pipeline; for another program, or without a shell, it does nothing (since kernel version 46;
+before, it ended the program: a game without a shell to go back to ended at a press; the kernel's
+own menu over the program went with version 65). Since kernel version 25, when the
 shell started the program (and waits for it or runs beside it, `mx_proc_spawn`), the home button
 brings the shell in front instead: the program is paused at its frame boundary and the shell gets
 `MX_EVENT_HOME`; it brings the program back with `mx_proc_front` or ends it with `mx_proc_kill`.

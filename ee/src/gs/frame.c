@@ -561,6 +561,9 @@ u32 mx_frame_begin_n(void) {
      for that width from its first call on */
   if (f.record)
     mx__hires_layout();
+  /* an OS notice's picture into GS memory (kernel version 65, gs/home.c) */
+  void mx__osd_frame(void);
+  mx__osd_frame();
   return mx_gs.frames;
 }
 

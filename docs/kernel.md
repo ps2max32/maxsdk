@@ -40,7 +40,7 @@ else its own code (the pad: version 6), so a new program still runs on an older 
 | Memory | `<mx/vm.h>`, `<mx/mem.h>` | the kernel's (version 4) |
 | IOP | `<mx/iop.h>`, `<mx/sif.h>` | over the kernel's SIF; `mx_iop_reboot_image` (an IOPRP image in EE memory) is libmx's only: -1 under the kernel, which resets the IOP by a path |
 | Pad | `<mx/pad.h>` | the kernel's (version 6, `ee/src/base/pad.c`'s reading in the kernel's memory): it opens the ports when a program asks, applies the pad's settings (ports swapped, Cross and Circle swapped: `apps/mxos/ee/pad.c`) and closes them when the program ends; on a kernel of version 5 the program's own, over the kernel's SIF. With `mxpad.irx` on the card also the USB pads (`common/include/mxpad.h`: their state written by SIF DMA into an area above the kernel's code), after the SIO2 pads; the home button (`MX_PAD_HOME`) of any pad goes to every port. A program built before `MX_PAD_HOME` ends on the combination only, so on a SIO2 pad it no longer ends by the combination there (rebuild it). Version 11: `mx_pad_rumble` (`pad_rumble`) drives a USB or Bluetooth pad's motors through `mxpad.irx`, a SIO2 DualShock's through PADMAN (`mx__pad_act`: DualShock mode, the motors' alignment once, then their values, each when the pad is done with its last request); the kernel calls the IOP only on a change, and stops every motor a program left running at its end. A SIO2 pad holds its port for half a second after it was last seen, and one that was there before for 1.5 s after a program opens the ports (`pad_init`), so the pads after it keep their ports. A SIO2 pad counts only with the configuration mode (DualShock, DualShock 2: PADMAN's STABLE). The kernel tells `mxpad.irx` the port of each USB or Bluetooth pad when it changes (`MXPAD_PLAYERS`), and the pad's light shows it |
-| Display, home menu | `<mx/display.h>`, `<mx/gs.h>` | the kernel's (version 7): maxsdk's one writer of the display registers (`apply`, `ee/src/gs/gs.c`) hands them to the kernel, which writes and keeps them, and the video mode after SetGsCrt. Select + Start + L1 + R1 ask for the home menu (`apps/mxos/ee/home.c`): the program stops at its next `mx_frame_begin_n` with the GS idle (`mx_frame_sync`), lends 35 pages of GS memory (free, else the texture cache's, dropped: `ee/src/gs/home.c`) and waits in `home_run`. The menu is drawn by the CPU and copied by IMAGE transfers through the GIF FIFO (no drawing register changes), shown on circuit 1 over the program's last picture. Not in hires mode, nor for a program that does not come within 2 s: the combination then does nothing (since version 46; it ended the program before) |
+| Display, home button, the OS's picture | `<mx/display.h>`, `<mx/gs.h>`, `<mx/osd.h>` | the kernel's (version 7): maxsdk's one writer of the display registers (`apply`, `ee/src/gs/gs.c`) hands them to the kernel, which writes and keeps them, and the video mode after SetGsCrt; since version 65 the kernel writes the timing only when it changes (`video_set`), keeps the display off until a program's first picture, and has read circuit 1 for the OS's picture (below). Select + Start + L1 + R1 (a USB pad's PS button) is the home button: the program stops at its next `mx_frame_begin_n` with the GS idle and waits in `home_run` while the manager or the shell is in front; without either it does nothing (version 65: the kernel's own menu, in 35 pages of GS memory the program lent, is gone). Not in hires mode, nor for a program that does not come within 2 s |
 | Sound | `<mx/snd.h>` | program's own, over the kernel's SIF: maxsdk's `mxsnd.irx` (`iop/sound/mxsnd`, `common/include/mxsnd.h`) on libsd. The kernel boots mxsnd (with libsd): programs bind to it and load nothing (libmx carries both for a program without the kernel). At a program's end, in front or beside, the kernel calls `MXSND_STOP` with its process: mxsnd's status writes into the program's memory (every 10.7 ms) stop, and its voices and stream are silenced, only when the sound is that process's. A program's voices and stream are silenced at each handover it makes (the home button, `mx_proc_spawn`, `mx_proc_front`: `mx__snd_quiet`, `tests/ps2/k76_sndfront.c`; before, only for the kernel's own home menu). mxsnd serves one process at a time (version 48, below). The ADPCM streams (`mx_snd_adpcm_*`, core 0's voices 20 .. 23 while open) are the module's (`MXSND_HAS_ADPCM` in INIT's answer, the protocol's version unchanged): with an older `mxsnd.irx` on the card `mx_snd_adpcm_open` returns < 0, the rest works |
 | Threads | `<mx/thread.h>`, `<mx/sched.h>` | the kernel's (version 10, below): threads, semaphores and interrupt handlers; `mx_sleep_us` takes EE timer 0, which `mx_exit` stops |
 | Network | `<mx/net.h>` | a service on the IOP, `iop/tcpip/mxsock`, loaded by mxlink when it is on the card, on lwIP over maxsdk's drivers (mxdev9, mxeth, mxnet); closed when a program ends. Names by lwIP's DNS (`mx_net_resolve`: a resolver thread of mxsock, the server net.dns, DHCP's, or else the gateway). `mx_net_wait` sleeps at one of its four wait services (at most 100 ms a call); with an older mxsock it asks every millisecond |
@@ -398,6 +398,169 @@ entries go:
   the BIOS's global entries.
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
+
+Version 67 (2026-12-09, mx OS plan step 11): a spawn is started beside.
+- **Why.** Every program was started in front (`exec_elf`): a spawn (`mx_proc_spawn`,
+  `mx_proc_spawn_bg`) parked its caller (`exec_park`: a side, its interrupt handlers out), loaded
+  the child in front and had it give the front back before its main (`kproc_main`). For the load
+  (about 200 ms from USB) and two switches the caller was not in front: the shell's beam racing
+  strips (its hires timer) stopped and its 1080i picture flickered when it started a converter
+  at Play. `k99_bg` measured it on a SCPH-90006: the caller's 2 ms timer stood still 193 ms.
+- **Now** (`exec.c`'s `exec_elf_side`, in the command thread; `launch` asks for it with
+  `cmd_launch_side` and sleeps until it is made): the child's core is frames of the VM's pool
+  (as `core_place`, not mapped), its segments written through the frames' window, its
+  `mx__core_off` word set; its kernel state as linked into its record (`end_state_initial`,
+  with its text's range), its `end.c` part empty (`end_side_new`), a side from its start
+  (`kproc_side_new`: on top of the list, its own ASID, refilled from its record as any side),
+  its arguments and its main thread's first stack in a start block of its own while it lives
+  (not its record, which goes when it is given the front: on the PS2 a child given the front at
+  once read its arguments from the next process's record and jumped to 0x08008000). The front's space, state and TLB are not touched. Its start-up runs beside: `program`,
+  `irq_tables` and `mx_vm_init` find its record (`side_self`) and write it there (its core
+  heap, its tables, its own space: `kproc_side_space`); libmxk's start leaves the VIFs alone
+  when it is not in front. A child given the front comes there by `exec_front_switch` as any
+  process beside. A run in front (`mx_loader_launch*`, so the host link's runs: the starter
+  waits for its end, as `system()`) waits before its main until it is (`kproc_main`, `ptab_bg`
+  2, at most 5 s): its main finds itself in front, as before.
+- libmxk's `mx_proc_spawn*` no longer pause the caller's frame pipeline and sound (`yield`):
+  it stays in front; `mx_front_give` still does.
+- The IOP's modules loaded so far are the baseline at a spawn (`iop_last`, as the park's way
+  did): without it the end of a shell that loaded USB drivers looked like a changed IOP, the
+  kernel restarted, and the host link with it (found on the PS2 at the first boot).
+- `mx_proc_spawn` returns once the child's thread runs, not after its start-up: a child that
+  ends at once may be gone before its starter gives it the front (`k104_freequiet`'s B waits
+  for the front first, as `k98_give`'s).
+- `tests/ps2/k99_bg.c`: the caller's timer every 2 ms; its longest gap while B starts is below
+  5 ms (PCSX2: 2 ms; with version 66 a SCPH-90006: 193 ms).
+- `k42_timers` fails on PCSX2 with this order and the one before (its timer while beside: a
+  side's timers wait since mx OS plan step 6); not this version's.
+- The PCSX2 build (`make emu`) has the network when the runner puts its modules beside it
+  (`PCSX2_NET=sockets`; below, "PCSX2"), and prints its SIF-stuck reports and thread dumps
+  (`hang_note`) on the console.
+- **A thread runs in its process's address space, whatever is in front.** At every switch of
+  threads (`kproc.c`'s `kproc_thread`, from `ksched_pick`) the VM's live space is the one of the
+  next thread's process (`exec_space_of`: the process table's number, `ptab_space`, and vm.c's
+  `mx__vm_space_by_id`); the kernel's threads (the command thread, the VM's pager and writer) and
+  a process without a space of its own run in the kernel's (`boot_space`); the idle thread in
+  any. A program's interrupt handler runs in its space (`kproc_handler_enter`), the kernel's in
+  the live one. The ASID and the kernel state of a program still go through the front's
+  (`switch_to`, `end_state_swap`). Until 66 the front's and the kernel's threads ran in
+  `front_space`, so each change of the front had a moment in which a thread ran in a space that
+  was not its process's: the switch back from a thread beside during `mx__vm_space_free`'s wait
+  for the VM's lock made the ended one's space live again (freed while live, its next pages
+  given to a space that was gone, and `mx_proc_memory` crashed the command thread), and with
+  `front_space` 0 the last one beside's stayed live for the front's and the kernel's threads,
+  under the front's ASID (the one beside crashed: `k97_prio` on a SCPH-90006). A space goes by
+  `kvm_space_drop`: no process's first, then not live, then freed; `mx__vm_space_free` frees a
+  live one after making the first space live (it kept it before: its frames were lost), and the
+  log says when that was needed after its start (`VM: n spaces freed while live`: a bug). The
+  space of one that goes beside or waits is its own from the process table
+  (`exec_front_switch`, `exec_park`), not the live one.
+- **A start given the front at once.** The host link's service gives a program it starts the
+  front right after `mx_proc_spawn`, while its start-up still runs beside: its record went to
+  the front without a space, `core_vm` stayed 0, and the space its `mx_vm_init` made was never
+  in a record (the PS2's six spaces were full after four host runs). `kvm_init` now makes the
+  space first and then decides, interrupts off, whether the process is beside (the side's) or
+  in front (`front_space`, `core_vm`). When the kernel is done with a process
+  (`exec_proc_done`, before `ptab_wait_wake`) a space the process table still gives it is
+  freed, and the log says so in red (`process N: its address space was left at its end`): a
+  path that forgot it. After each end the log has `address spaces in use: n (bits);
+  processes: proc:space ...`. `tests/ps2/k109_seq.c` runs programs one after another in one
+  boot (`give`: as the host link's service does).
+
+Version 66 (2026-12-08, mx OS plan step 11, parts 1 and 2): priorities chosen by the programs.
+- **One order.** ksched.c's `rank` is a thread's priority alone, for the threads of every process,
+  in front or not (the idle thread after all). Version 57's rule (a process not in front after
+  all of the front's threads) and the service's exception (`ksched_service`) are gone: a shell's
+  thread beside a game that never waits never ran, so its notice over Quake stayed. Each program
+  chooses its threads' numbers by design, in the bands of `<mx/thread.h>`: 0-15 the kernel's
+  (the VM's writer and pager 1-2, the command thread 8, was 20), 16-31 `MX_PRIO_HANDLER` (short
+  handlers that sleep nearly always: the host link's threads at 24, was 40; the shell's notice),
+  32-63 `MX_PRIO_RT` (a program's own time-critical threads), 64 `MX_PRIO_MAIN` (a main thread),
+  65-127 `MX_PRIO_BACKGROUND`. The kernel does not keep a process beside behind the front: a
+  thread at 16-64 that computes beside a game takes the CPU from it, and a program not in front
+  lowers itself or waits.
+- **The one right** (`prio_allowed`, as Linux's `RLIMIT_RTPRIO`): 0-15 only for the kernel's
+  threads, 16-31 only for the service's and the shell's (`ptab`'s flags), 32-127 for every
+  program; `create_thread` and `change_thread_priority` refuse others (-1).
+- **What the old order had hidden** (found with `k97_prio`, `k98_give`, `k75_cwd`, `k92_files`,
+  `k96_ends kill` on PCSX2):
+  - `exec_front_switch` took the coming process's record off the list before holding it: a
+    thread of it woken meanwhile (one that had the file server's lock, which `proc_hold` lets
+    run) was no longer found as a side and ran in the front's half-made space (ASID 0), on
+    another program's stack. Now both processes are held (`proc_hold`) for the whole switch, the
+    coming one before its record leaves the list, the going one when it goes on beside.
+  - A process beside that ended during a switch to it (its thread in `mxlink_return`, its end
+    beside pending) came in front, and its end was then done as one beside's: the PS2 hung. A
+    switch to a process that ends is refused now ("front switch to N refused: it ends").
+  - `ptab_list` (`mx_proc_list`) read the table in two passes while the front changed: a process
+    that went from front to beside between them was in neither. It takes the table at once with
+    interrupts off now, then copies it out.
+  - A child started in the background runs beside from its start, before its parent gives it
+    the front: a test that needs the front waits for it (`t_front_wait`, `k98_give`).
+- **The system folder after an IOP reset** (found on a PS2 with its shell on a USB stick): a
+  host's reset (`ps2client reset`) or a program that changed the IOP resets the IOP, and the
+  stick comes again a moment later; the kernel took the folder as there (version 47's state is
+  kept over the restart), looked for the shell at once, did not find it and stayed on the text
+  screen. Now a restart with the IOP reset waits for the folder as the boot does (`root_wait`),
+  quietly (a log line, no notification), then starts the service and the shell.
+- `tests/ps2/k97_prio.c`: a program is refused 10 and 20; beside its child (64, which never
+  waits for a second) its main thread at 100 waits, and its ticker at 40, sleeping 20 ms at a
+  time, wakes on time all along (PCSX2: 74 wakes in 1.6 s, at most 3.4 ms late; the child's
+  longest pause 97 us; a SCPH-90006: 90 wakes in 1.8 s, at most 0.1 ms late, the child's longest
+  pause 0.5 ms). Wakes in the child's last 50 ms are not judged: its end is the kernel's work (the
+  command thread, 8), and one of them was once 5.9 ms late.
+
+Version 65 (2026-12-07, mx OS plan step 10): the screen is the OS's.
+- **The mode.** `video_set` (new): libmxk's `mx_video_set` asks the kernel for its timing, and the
+  kernel writes it only when it is not the one the TV has (`kvideo_video_set`: the last timing
+  written and the RGB setting; FIELD/FRAME alone is SMODE2 alone). Another one: the display off, a
+  GS reset, the timing. The same: the GS's SIGNAL and FINISH events cleared, nothing else.
+  libmxk resets the GS itself no more and writes no SMODE2. The kernel's own screen (`con.c`)
+  goes the same way (`mx__crtc_set`). So the shell and a game in the same mode follow each other
+  without the TV syncing again.
+- **Present.** After a start and after each change of front (`home_video_again`) the display
+  stays off (PMODE without its circuits) until the program's first picture: a change of DISPFB
+  (a flip) or `MX_DISP_SHOW` in `gs_display`'s mask (libmxk's `show` and `mx_display_show`, and
+  `mx_display_apply_shown` for one buffer: the debug screen, beam racing). A program of an older
+  libmxk that does not flip stays black: programs are built against this version.
+- **The console as Linux's fbcon.** At a program's end the console is not set up again (no GS
+  reset, no mode written, its picture not between a game and the shell): it is hidden
+  (`con_hide`) and its log kept as text. It is drawn when nothing comes to the front: no process
+  beside (`after_program`), or the front free with none to choose (`free_screen`: no manager).
+  With a manager (MXSHELL) the front free leaves the display off until the next picture
+  (`home_display_off`). A video setting changed redraws it only while it is shown (`con_shown`).
+- **No kernel menu.** `home_run` tells the manager or the parked shell; without either the home
+  button does nothing. `home_wanted` is nonzero for a press; libmxk lends no GS memory
+  (`home_run(~0u, 0)`). `MX_VRAM_KERNEL` is gone.
+- **GS memory of the OS.** The top `MX_VRAM_OS_PAGES` (8) pages, from `MX_VRAM_OS_PAGE` (504), are
+  the OS's: libmxk's `mx_vram_reset` gives them owner `MX_VRAM_OS`, so render targets,
+  `mx_vram_alloc_at`, hires and the texture cache never get them; a program sees 504 pages.
+- **The OS's picture** (`<mx/osd.h>`, `osd_load`, `osd_frame`, `osd_ready`, `osd_loaded`, `osd_view`,
+  `osd_screen`, `apps/mxos/ee/kosd.c`): a canvas and a window on it; what is shown, when, for how long
+  and how it moves is the caller's (the shell's: notices, a loading picture), the kernel keeps no
+  time. The canvas is the OS's 8 pages of GS memory, read as the caller says (CT32 or CT16, a width
+  `fbw` of 1-8 times 64 pixels: CT32 256 x 64, CT16 512 x 64, or other shapes). `osd_load` puts a
+  picture of the caller's pinned memory (the kernel keeps no copy) at (x, y) in it: the program in
+  front uploads it, libmxk's `mx_frame_begin_n` asks `osd_frame` (`mx__osd_frame`,
+  `ee/src/gs/home.c`) and puts an IMAGE transfer from that memory into its stream (in beam racing
+  into the frame's once record), and says `osd_ready` when that frame is done (`osd_loaded` passes
+  its number). One load waits at a time (another gets 0); a program without the frame pipeline
+  never uploads, so a load waits for one that does, however long; a change of front before the
+  upload's frame was done sends it again. `osd_view` sets the window: a rectangle of the canvas
+  (DISPFB1's DBX/DBY) on read circuit 1 over the program in front, by each pixel's alpha (MMOD 0)
+  or one alpha (MMOD 1, ALP: fades), at the caller's place (x in VCK, y in display lines of the
+  active area) and scale (sx VCK a pixel, sy display lines a line: the kernel makes MAGV of it for
+  the program in front's FFMD, so the picture keeps its size and an even sy shows each line in both
+  fields). Only display registers change, at once: home.c's `put` composes PMODE (circuit 1 on,
+  SLBG 0) and DISPFB1/DISPLAY1 over the program's own values, which are kept and come back when
+  the window goes off (`mx_gs_smooth`'s circuit 1 is off meanwhile). Before the program's first
+  picture circuit 2 is off: the window is over black. The last caller of `osd_load` or `osd_view`
+  owns them: at its end the window goes off and a waiting load is dropped; it gets
+  `MX_EVENT_PICTURE` (`kosd_picture`) when the one in front shows its first picture.
+Tests: `k107_osd.c` (the OS's pages, CT32 and CT16 loads read back at their place, a second load
+while one waits, refusals of loads and windows; PCSX2), `k108_osdtv.c` (CT32 and CT16 cards at
+nine places faded in over moving frames, then an animation of eight frames by the window alone,
+on a TV; PCSX2's software renderer crashes in its merge at the seventh card).
 
 Version 64 (2026-12-03, mx OS plan step 9, part 3c3, second part): the home button the manager's.
 - **The home button.** With a front manager, `home_run` (in the game's thread, at its frame
@@ -1600,7 +1763,13 @@ no free SIF packet waited for one for ever ("IOP modules: reading").
 ## PCSX2
 
 `make -C apps/mxos emu` builds the kernel for PCSX2 (`build/apps/mxos-emu/mxkernel.elf`,
-`MX_LOADER` in `mk/maxsdk.mk`): no network, no IOP modules, no commands. Its command thread
+`MX_LOADER` in `mk/maxsdk.mk`): no IOP modules of its own, no commands. The network
+(2026-12-09): with `host:mxsock.irx` beside it (the test runner's `PCSX2_NET=sockets`, which
+turns on PCSX2's DEV9 Ethernet in its sockets mode with InterceptDHCP and copies mxdev9, mxeth,
+mxnet and mxsock there) it loads those four from `host:` (not mxfast: `host:` is PCSX2's own)
+and watches the stack as on the PS2 (`net.c`), `net.mode` dhcp; PCSX2's NAT gives the
+address and reaches the host's network (UDP and TCP, about 120 KB/s on the interpreter).
+Without the file: no network. Its command thread
 starts the program in `host:mxload.txt` (path and arguments, in words) from the directory of
 the ELF, as on the PS2, so programs end without a restart and start others (`launch`,
 `launch_beside`). Run it with `PCSX2_EE=interp`. PCSX2's TLB does not look at the ASID (of

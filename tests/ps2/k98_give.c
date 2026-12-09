@@ -29,6 +29,9 @@ int main(int argc, char **argv) {
     int a = 0;
     for (const char *c = argv[2]; *c >= '0' && *c <= '9'; c++)
       a = a * 10 + (*c - '0');
+    /* it runs beside from its start (kernel version 66: the threads of all
+       processes by their priority alone): in front once A gave it that */
+    t_front_wait();
     CHECK_EQ(state_of(me), MX_PROC_FRONT);
     CHECK_EQ(mx_front_give(a), 0);
     /* beside now, running */

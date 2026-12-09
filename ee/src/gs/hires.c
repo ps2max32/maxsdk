@@ -840,6 +840,16 @@ int mx__hires_ready(void) { return paused || h.building >= 0 || slot_free() >= 0
 u8 *mx__hires_begin(u32 *qw, u8 **once, u32 *once_qw) {
   if (paused) {
     paused = 0;
+    /* back in front: under MXOS (kernel version 65) the display is off
+       until the picture is there, which this says (one buffer, no flip):
+       off here too, and on again once a record was played a whole field */
+    if (!h.hidden) {
+      for (int i = 0; i < 2; i++)
+        for (int c = 0; c < 2; c++)
+          h.disp_on[i][c] = h.disp[i].c[c].on, h.disp[i].c[c].on = 0;
+      h.hidden = 1;
+    }
+    h.first_field = 0;
     pipeline_start();
   }
   /* the display on once a record was played a whole field */
@@ -848,7 +858,7 @@ u8 *mx__hires_begin(u32 *qw, u8 **once, u32 *once_qw) {
       for (int c = 0; c < 2; c++)
         h.disp[i].c[c].on = h.disp_on[i][c];
     h.hidden = 0;
-    mx_display_apply(&h.disp[0]);
+    mx_display_apply_shown(&h.disp[0]); /* one buffer: no flip shows it */
   }
   if (h.building < 0) {
     u32 t0 = mx_count();

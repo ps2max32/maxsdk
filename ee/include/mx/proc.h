@@ -75,7 +75,10 @@ int mx_proc_list(struct mx_proc_info *p, int max);
    again. The program takes the front when it opens the screen (the GS's
    mode, maxsdk's gs.c: as a job takes its shell's terminal, from an
    ancestor in front when there is no manager; with a manager when it gives
-   it); a starter that wants it in front at once gives it (mx_front_give). */
+   it); a starter that wants it in front at once gives it (mx_front_give).
+   Since kernel version 67 it is started beside, its start-up too: the
+   caller stays in front all along (its interrupt handlers and timers go
+   on), and this call returns once the program's thread runs. */
 int mx_proc_spawn(int argc, const char *args, u32 args_len, const char *swap);
 /* Kernel version 40: as mx_proc_spawn, the program's working directory dir
    (<mx/sif.h>: in the caller's, as mx_fio_chdir takes it); mx_proc_spawn
@@ -119,8 +122,9 @@ int mx_front_give(int id);
 /* Kernel version 59 (mx OS plan step 9, part 3b): start a program in the
    background, as mx_proc_spawn_in (dir: its working directory in the
    caller's, 0 or "": the caller's): its process (> 0), or -1. It runs
-   beside the caller, which stays in front (it is started in front and gives
-   the front back before its main: the caller's picture stays). */
+   beside the caller, which stays in front (since kernel version 67 from
+   its start, as mx_proc_spawn's; before, it was started in front and gave
+   the front back before its main). */
 int mx_proc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
 /* Kernel version 60 (mx OS plan step 9, part 3b): who is in front, decided
    in user space as Linux's logind and compositor do. A switch never pauses:
@@ -172,6 +176,10 @@ enum {
   /* kernel version 30: the network changed: the link, the address
      (<mx/net.h>'s mx_net_status; status: its gen) */
   MX_EVENT_NET = 7,
+  /* kernel version 65, to the owner of the OS's picture (<mx/osd.h>) only:
+     the program in front (proc) shows its first picture, after its start or
+     a change of front; until then circuit 2 was off (black) */
+  MX_EVENT_PICTURE = 8,
 };
 struct mx_event {
   u32 type; /* MX_EVENT_* */

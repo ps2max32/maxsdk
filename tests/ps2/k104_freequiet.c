@@ -7,6 +7,7 @@
    took B's end for A's.
      k104_freequiet.elf     (status 0 expected, through ps2client) */
 #include "t.h"
+#include "tspawn.h"
 #include <mx/kernel.h>
 #include <mx/msg.h>
 #include <mx/proc.h>
@@ -23,8 +24,10 @@ static int state_of(int proc) {
 
 int main(int argc, char **argv) {
   CHECK(mx__kernel && mx__kernel->version >= 64);
-  if (argc > 1 && !strcmp(argv[1], "b"))
+  if (argc > 1 && !strcmp(argv[1], "b")) {
+    t_front_wait(); /* started beside (version 67): ends once A gave it the front */
     return 4;
+  }
   int a = mx_proc_self();
   int port = mx_port_create("k104");
   CHECK(port > 0);

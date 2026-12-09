@@ -155,8 +155,8 @@ void mx_dbg_screen(void) {
   d.slbg = 1;
   d.alp = 0xFF;
   d.bgcolor = 0;
-  /* PMODE also turns circuit 2 off */
-  mx_display_apply(&d);
+  /* PMODE also turns circuit 2 off; one buffer, no flip: on now */
+  mx_display_apply_shown(&d);
   int was = mx_di();
   if (path3_free(1) && setup(0, 0)) {
     static const u16 all[1][4] = {{0, 0, W, H}};
