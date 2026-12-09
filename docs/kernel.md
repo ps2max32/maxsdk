@@ -433,6 +433,17 @@ Version 67 (2026-12-09, mx OS plan step 11): a spawn is started beside.
   5 ms (PCSX2: 2 ms; with version 66 a SCPH-90006: 193 ms).
 - `k42_timers` fails on PCSX2 with this order and the one before (its timer while beside: a
   side's timers wait since mx OS plan step 6); not this version's.
+- **One call per IOP server at a time** (`sif.c`'s `in_flight`, `server_take`). The IOP's
+  SIFRPC keeps one request per server (its `SifRpcServerData_t`: the client, the packet, the
+  receive buffer): a second call that came while the first ran took them over, both RPC_ENDs
+  went to the second's client, and the first waited for good. Found with the network on PCSX2
+  (`PCSX2_NET=sockets`): a program's mxsock RECV and the kernel's own `MXSOCK_NET_CONFIG` (a
+  second after a `net.*` setting) left the program in its recv (`probe/p48_netrecv.c`, at
+  about the 600th call); two processes on one server (the shell and a program on mxsock or
+  mxsnd) are the same. Now a call to a server with one in flight waits for its RPC_END (asleep
+  in a thread, 100 µs at a time; within the thread's SIF limit, `mx__sif_wait_limit`); an IOP
+  reset frees them. All processes' calls are the kernel's (`sif_call`), so the rule is the
+  system's; programs need no rebuild.
 - The PCSX2 build (`make emu`) has the network when the runner puts its modules beside it
   (`PCSX2_NET=sockets`; below, "PCSX2"), and prints its SIF-stuck reports and thread dumps
   (`hang_note`) on the console.

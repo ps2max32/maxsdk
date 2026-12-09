@@ -104,6 +104,18 @@ static int sif0_handler_id;
 /* the IOP's boots by mx_iop_reset: bindings of an earlier one are gone */
 static u32 sif_epoch;
 
+/* One call at a time per IOP server. The IOP's SIFRPC keeps one request per
+   server (its SifRpcServerData_t: the client, the packet, the receive
+   buffer): a second call that comes while the first runs takes them over,
+   and both answers go to the second's client; the first waits for good (a
+   program's mxsock RECV and the kernel's MXSOCK_NET_CONFIG). The kernel's
+   SIF is everyone's, so the servers in use are counted here, for all
+   threads and processes: a call to a server with one in flight waits
+   (asleep) for its RPC_END. An IOP reset frees them all. */
+static struct {
+  u32 server, client; /* client: the word sent (client_word), 0 free */
+} in_flight[NPKT];
+
 static volatile u32 *uw(void *p) { return (volatile u32 *)MX_UNCACHED(p); }
 
 /* src: the data's physical address (mx_paddr_range of a pointer; an RDATA
@@ -429,6 +441,10 @@ static int sif0_handler(int ch, void *arg, void *addr) {
     /* the reply's packet address is the IOP's (a call's answer does not
        name ours): free ours from the client. A call never gives up waiting
        (wait_answer), so this is the answer to the client's current one */
+    if (pkt[8] == CMD_RPC_CALL)
+      for (int i = 0; i < NPKT; i++)
+        if (in_flight[i].client == pkt[7])
+          in_flight[i].client = 0, in_flight[i].server = 0;
     rpc_free(c->pkt);
     c->done = 1;
     if (c->sleeping)
@@ -889,18 +905,60 @@ int mx__sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, 
 }
 
 /* -1: no packet (rpc_alloc), the call not sent: done, as one that gave up */
+/* the server's turn (in_flight): taken for the client word cw; waits while
+   another call to it is in flight, asleep when it can (a thread with
+   interrupts on), else spinning (the answer's interrupt frees it) */
+static int server_take(u32 server, u32 cw) {
+  u32 t0 = mx_count(), limit = 0;
+  int asked = 0; /* the limit, only when it waits: wait_limit asks the thread's id, a
+                    syscall, and a call from an interrupt handler (async) finds it free */
+  for (;;) {
+    int was = mx_di(), busy = 0, free = -1;
+    for (int i = 0; i < NPKT; i++) {
+      if (in_flight[i].client && in_flight[i].server == server)
+        busy = 1;
+      else if (!in_flight[i].client && free < 0)
+        free = i;
+    }
+    if (!busy && free >= 0) {
+      in_flight[free].server = server, in_flight[free].client = cw;
+      mx_irq_restore(was);
+      return 0;
+    }
+    mx_irq_restore(was);
+    /* the kernel's limit for this thread, as rpc_alloc's */
+    if (!asked)
+      limit = wait_limit(), asked = 1;
+    if (limit && mx_count() - t0 > limit) {
+      mx__sif_timeouts++;
+      return -1;
+    }
+    if (ndeferred)
+      send_deferred();
+    if ((mx_status() & 0x10003u) == 0x10001u)
+      mx_sleep_us(100);
+  }
+}
+
 static int sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
                          void *recv, u32 rsize) {
-  u8 *p = rpc_alloc();
+  u32 cw = client_word(c);
+  u8 *p = server_take(c->server, cw) < 0 ? 0 : rpc_alloc();
   if (!p) {
+    int was = mx_di();
+    for (int i = 0; i < NPKT; i++)
+      if (in_flight[i].client == cw)
+        in_flight[i].client = 0, in_flight[i].server = 0;
+    mx_irq_restore(was);
     c->pkt = 0;
     c->done = 1;
+    client_done(c); /* client_word's pin */
     return -1;
   }
   volatile u32 *w = uw(p);
   c->pkt = p;
   c->done = 0;
-  w[7] = client_word(c);
+  w[7] = cw;
   w[8] = (u32)fno;
   w[9] = ssize;
   w[10] = rsize ? mx_paddr_range(recv, rsize).v : 0;
@@ -2062,6 +2120,8 @@ int mx_iop_reset(const char *arg) {
 #endif
   if (!mx_sif_ready() && mx_sif_init() < 0)
     return -1;
+  for (int i = 0; i < NPKT; i++) /* the IOP's servers go with it */
+    in_flight[i].client = 0, in_flight[i].server = 0;
   u32 n = 0;
   if (arg)
     for (; arg[n] && n < sizeof pkt.arg - 1; n++)
