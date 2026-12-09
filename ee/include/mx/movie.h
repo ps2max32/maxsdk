@@ -95,6 +95,14 @@ struct mx_movie_info {
 /* Open the file, read its start and the first picture's headers. Returns 0
    if it cannot be opened, holds no picture, or there is no memory. */
 struct mx_movie *mx_movie_open(const char *path, u32 flags);
+/* The same from a stream the caller reads (a network stream, say): read
+   gives its next bytes into buf, at most n, and returns how many (at least
+   one; it may sleep until there are some), 0 at the stream's end, negative
+   on an error. It is called on the movie's reading thread, and from
+   mx_movie_open_read itself for the stream's start. An MPEG program stream
+   or elementary stream, read once from start to end: no seek, no rewind
+   (MX_MOVIE_LOOP is left), no length (duration_ms 0), no AVI. */
+struct mx_movie *mx_movie_open_read(int (*read)(void *ctx, void *buf, u32 n), void *ctx, u32 flags);
 void mx_movie_close(struct mx_movie *m);
 const struct mx_movie_info *mx_movie_info(const struct mx_movie *m);
 

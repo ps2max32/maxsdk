@@ -38,6 +38,12 @@ struct mx_movie {
   struct mx_movie_info info;
   struct mx_mpeg mpeg;
   int fd;
+  /* a stream from the caller (mx_movie_open_read), in place of the file:
+     read in turn, no seek; pre: its first bytes, read before the reader */
+  int (*in_read)(void *ctx, void *buf, u32 n);
+  void *in_ctx;
+  u8 pre[4];
+  u8 pre_n;
   u8 is_ps, is_avi, at_end, at_picture, stop;
   struct avi avi; /* an AVI: its headers, the chunk being read, its key frames */
 
@@ -312,13 +318,27 @@ static void sync(struct mx_movie *m) {
 
 /* ---- the file ---------------------------------------------------------------- */
 
+/* The source's next bytes: the file's, or the caller's stream's (what it
+   has, at least one byte; 0 at its end, negative on an error) */
+static int source_read(struct mx_movie *m, u8 *buf, u32 n) {
+  if (!m->in_read)
+    return mx_fio_read(m->fd, buf, n);
+  if (m->pre_n) {
+    u32 k = m->pre_n;
+    memcpy(buf, m->pre, k);
+    m->pre_n = 0;
+    return (int)k;
+  }
+  return m->in_read(m->in_ctx, buf, n);
+}
+
 static void reader(void *arg) {
   struct mx_movie *m = arg;
   for (u32 w = 0;; w = (w + 1) % CHUNKS) {
     mx_sema_wait(m->sem_free);
     if (m->stop)
       return;
-    int n = mx_fio_read(m->fd, m->chunk[w], READ);
+    int n = source_read(m, m->chunk[w], READ);
     m->chunk_len[w] = n;
     mx_sema_signal(m->sem_ready);
     if (n <= 0)
@@ -601,7 +621,15 @@ static int avi_start(struct mx_movie *m) {
   return 0;
 }
 
-struct mx_movie *mx_movie_open(const char *path, u32 flags) {
+static struct mx_movie *open_start(const char *path, int (*src)(void *, void *, u32), void *ctx, u32 flags);
+
+struct mx_movie *mx_movie_open(const char *path, u32 flags) { return open_start(path, 0, 0, flags); }
+
+struct mx_movie *mx_movie_open_read(int (*read)(void *ctx, void *buf, u32 n), void *ctx, u32 flags) {
+  return read ? open_start(0, read, ctx, flags & ~MX_MOVIE_LOOP) : 0;
+}
+
+static struct mx_movie *open_start(const char *path, int (*src)(void *, void *, u32), void *ctx, u32 flags) {
   struct mx_movie *m = mx_heap_alloc(mx_heap_paged, sizeof *m, 64);
   if (!m)
     return 0;
@@ -612,17 +640,33 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
   m->info.rgb16 = (flags & MX_MOVIE_RGB16) != 0;
   m->loop = (flags & MX_MOVIE_LOOP) != 0;
   m->want_sound = !(flags & MX_MOVIE_NO_SOUND);
-  m->fd = mx_fio_open(path, MX_FIO_RDONLY);
-  if (m->fd < 0)
-    goto fail;
   /* a program stream starts with a pack header */
   u8 head[4] = {0};
-  mx_fio_read(m->fd, head, 4);
-  mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
+  if (src) {
+    /* the stream's first bytes, kept for the reader; its size unknown (0:
+       no seek, no length) */
+    m->fd = -1;
+    m->in_read = src, m->in_ctx = ctx;
+    while (m->pre_n < 4) {
+      int n = src(ctx, m->pre + m->pre_n, 4u - m->pre_n);
+      if (n <= 0)
+        goto fail;
+      m->pre_n += (u8)n;
+    }
+    memcpy(head, m->pre, 4);
+  } else {
+    m->fd = mx_fio_open(path, MX_FIO_RDONLY);
+    if (m->fd < 0)
+      goto fail;
+    mx_fio_read(m->fd, head, 4);
+    mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
+    m->size = (u32)mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_END);
+    mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
+  }
   m->is_ps = head[0] == 0 && head[1] == 0 && head[2] == 1 && head[3] == 0xBA;
   m->is_avi = head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F';
-  m->size = (u32)mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_END);
-  mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
+  if (src && m->is_avi)
+    goto fail; /* an AVI is read by its index: a file only */
 
   /* the larger buffer until the picture's size is known */
   m->es_max = 1536u << 10;
@@ -640,7 +684,7 @@ struct mx_movie *mx_movie_open(const char *path, u32 flags) {
     goto fail;
   for (u32 i = 1; i < CHUNKS; i++)
     m->chunk[i] = m->chunk[0] + i * READ;
-  if (m->is_ps)
+  if (m->is_ps && m->size)
     m->info.duration_ms = tail_pts(m);
   if (m->is_avi && avi_start(m) < 0)
     goto fail;
@@ -792,7 +836,7 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   return reader_start(m);
 }
 
-int mx_movie_rewind(struct mx_movie *m) { return restart(m, m->is_avi ? m->avi.movi : 0, 0); }
+int mx_movie_rewind(struct mx_movie *m) { return m->in_read ? -1 : restart(m, m->is_avi ? m->avi.movi : 0, 0); }
 
 u32 mx_movie_time_ms(const struct mx_movie *m) {
   return m->t0_ms + (m->info.rate_num ? (u32)((u64)m->shown * m->info.rate_den * 1000 / m->info.rate_num) : 0);
