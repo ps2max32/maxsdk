@@ -34,7 +34,7 @@ PS2MAX_IRX ?= $(PS2MAX)/../ps2dev/install/ps2sdk/iop/irx
 # and maxsdk's own mxsnd (iop/sound/mxsnd), built first
 LIB_IRX  := libsd
 IOP_OUT  ?= $(PS2MAX)/build/libs/maxsdk/iop
-$(OUT)/obj/ee/src/base/snd.c.o: CFLAGS += --embed-dir=$(PS2MAX_IRX) --embed-dir=$(IOP_OUT) -I$(HERE)/common/include
+$(OUT)/obj/ee/src/base/snd.c.o: private CFLAGS += --embed-dir=$(PS2MAX_IRX) --embed-dir=$(IOP_OUT) -I$(HERE)/common/include
 $(OUT)/obj/ee/src/base/midi.c.o: CFLAGS += -I$(HERE)/common/include
 $(OUT)/obj/ee/src/base/midi.c.o: $(HERE)/common/include/mxsnd.h
 $(OUT)/obj/ee/src/base/snd.c.o: $(LIB_IRX:%=$(PS2MAX_IRX)/%.irx) $(IOP_OUT)/mxsnd.irx $(HERE)/common/include/mxsnd.h
@@ -173,17 +173,17 @@ $(OUT)/tests/ac3.elf: $(wildcard $(HERE)/tests/ps2/data/ac3_*)
 $(OUT)/tests/pic.elf: CFLAGS += -Wno-c23-extensions
 $(OUT)/tests/pic.elf: $(wildcard $(HERE)/tests/ps2/data/pic_*)
 # k37: an IOP module of its own (tests/iop/chantest), embedded
-$(OUT)/tests/k37_iopchan.elf: CFLAGS += --embed-dir=$(IOP_OUT) -Wno-c23-extensions
+$(OUT)/tests/k37_iopchan.elf: private CFLAGS += --embed-dir=$(IOP_OUT) -Wno-c23-extensions
 $(OUT)/tests/k37_iopchan.elf: $(IOP_OUT)/chantest.irx
 $(IOP_OUT)/chantest.irx: $(wildcard $(HERE)/tests/iop/chantest/src/*)
 	$(MAKE) -C $(HERE)/tests/iop/chantest OUT=$(IOP_OUT)
 # k105: an IOP that does not answer for a while (tests/iop/iopbusy), embedded
-$(OUT)/tests/k105_iopbusy.elf: CFLAGS += --embed-dir=$(IOP_OUT) -Wno-c23-extensions
+$(OUT)/tests/k105_iopbusy.elf: private CFLAGS += --embed-dir=$(IOP_OUT) -Wno-c23-extensions
 $(OUT)/tests/k105_iopbusy.elf: $(IOP_OUT)/iopbusy.irx
 $(IOP_OUT)/iopbusy.irx: $(wildcard $(HERE)/tests/iop/iopbusy/src/*)
 	$(MAKE) -C $(HERE)/tests/iop/iopbusy OUT=$(IOP_OUT)
 # VU0's registers set and read in C (the compiler keeps off them)
-$(OUT)/tests/k31_beside.elf $(OUT)/tests/vm32_side.elf: CFLAGS += -mvu0 $(foreach r,$(shell seq 1 31),-ffixed-vf$(r))
+$(OUT)/tests/k31_beside.elf $(OUT)/tests/vm32_side.elf: private CFLAGS += -mvu0 $(foreach r,$(shell seq 1 31),-ffixed-vf$(r))
 
 # tests of the VM's inside: the VM in the program, on a bare PS2 or PCSX2
 VM_INSIDE = $(filter-out $(VM_TESTS:%=$(OUT)/tests/%.elf) $(K_STAY_TESTS:%=$(OUT)/tests/%.elf),$(patsubst $(HERE)/tests/ps2/%.c,$(OUT)/tests/%.elf,\
