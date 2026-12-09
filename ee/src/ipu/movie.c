@@ -14,6 +14,7 @@
 #include <mx/ac3.h>
 #include <mx/mp3.h>
 #include <mx/mpegps.h>
+#include <mx/mpegts.h>
 #include <mx/sif.h>
 #include <mx/snd.h>
 #include <mx/string.h>
@@ -44,7 +45,8 @@ struct mx_movie {
   void *in_ctx;
   u8 pre[4];
   u8 pre_n;
-  u8 is_ps, is_avi, at_end, at_picture, stop;
+  u8 is_ps, is_ts, is_avi, at_end, at_picture, stop;
+  struct mx_ts ts;   /* a transport stream's PIDs */
   struct avi avi; /* an AVI: its headers, the chunk being read, its key frames */
 
   /* the video stream, read by the EE (headers) and the DMAC */
@@ -109,6 +111,8 @@ struct mx_movie {
   u32 step, phase;   /* 16.16 source frames an output frame */
   u32 src;           /* source frames gone into the stream */
   u32 silence;       /* frames of silence to play first */
+  u32 skip;          /* frames still to drop as they are decoded: the sound behind
+                        by more than it had (it ran dry while the picture went on) */
   u32 offset;        /* the sound's first frame belongs this many frames after picture 0 */
   u32 v_pts, a_pts;
   u8 v_pts_set, a_pts_set;
@@ -169,6 +173,14 @@ static u32 take_sound(struct mx_movie *m, u8 *out, u32 max) {
   return n;
 }
 
+/* What a jump could not drop at once, dropped as it is decoded */
+static void drop_skipped(struct mx_movie *m) {
+  u32 have = m->pcm_wr - m->pcm_rd, k = m->skip < have ? m->skip : have;
+  m->pcm_rd += k;
+  m->src += k;
+  m->skip -= k;
+}
+
 /* LPCM: 16 bits, the high byte first (a program stream's, 48 kHz stereo)
    or the low (an AVI's, mono too); whole frames */
 static void get_lpcm(struct mx_movie *m) {
@@ -187,6 +199,7 @@ static void get_lpcm(struct mx_movie *m) {
       }
     m->pcm_wr += n;
     m->rate = m->lpcm_rate;
+    drop_skipped(m);
   }
 }
 
@@ -216,6 +229,7 @@ static void get_mpa(struct mx_movie *m) {
       if (got && (!m->rate || rate == m->rate)) {
         m->pcm_wr += got;
         m->rate = rate;
+        drop_skipped(m);
       }
       /* a frame is 3.4 ms at most: mxsnd holds a tenth of a second. The sound starts
          as soon as it is asked for, not after all that waits is decoded
@@ -293,16 +307,18 @@ static void pump(struct mx_movie *m) {
    it a thousandth faster, 3 at most. Far off (the stream's start, a stall):
    a jump, over samples or with silence. */
 static void sync(struct mx_movie *m) {
-  if (!m->started || !m->info.rate_num || m->silence)
+  if (!m->started || !m->info.rate_num || m->silence || m->skip)
     return;
   s32 seen = (s32)((u64)m->shown * m->rate * m->info.rate_den / m->info.rate_num) - (s32)m->offset;
   s32 far = (s32)m->rate * 60 / 1000; /* 60 ms */
   s32 heard = (s32)m->src - (s32)(mx_snd_stream_queued() / 4);
   s32 behind = seen - heard;
   m->info.sound_behind_ms = behind * 1000 / (s32)m->rate;
-  if (behind > far && (u32)behind < m->pcm_wr - m->pcm_rd) {
-    m->pcm_rd += (u32)behind;
-    m->src += (u32)behind;
+  if (behind > far) {
+    /* what is decoded now, the rest as it comes (after the sound ran dry,
+       more than that: else it stays behind for good) */
+    m->skip = (u32)behind;
+    drop_skipped(m);
     m->info.sound_jumps++;
     return;
   }
@@ -339,6 +355,16 @@ static void reader(void *arg) {
     if (m->stop)
       return;
     int n = source_read(m, m->chunk[w], READ);
+    /* a stream gives what has come (a few KiB from the network): a chunk is
+       filled further, else the chunks are too small to keep up (each costs
+       the decoding thread a turn), at 10 Mbit/s the sound ran dry */
+    while (m->in_read && n > 0 && (u32)n < READ / 2 && !m->stop) {
+      int k = source_read(m, m->chunk[w] + n, READ - (u32)n);
+      if (k <= 0)
+        break;
+      n += k;
+    }
+    m->info.read_bytes += n > 0 ? (u32)n : 0;
     m->chunk_len[w] = n;
     mx_sema_signal(m->sem_ready);
     if (n <= 0)
@@ -391,7 +417,7 @@ static int fill(struct mx_movie *m, int wait) {
       } else if (kind == AVI_AUDIO) {
         put_sound(m, d, len);
       }
-  } else if (n > 0 && !m->is_ps) {
+  } else if (n > 0 && !m->is_ps && !m->is_ts) {
     memcpy(m->es + m->have, c, (u32)n);
     m->have += (u32)n;
   } else if (n > 0) {
@@ -400,7 +426,9 @@ static int fill(struct mx_movie *m, int wait) {
     int r;
     memcpy(m->raw + m->raw_have, c, (u32)n);
     m->raw_have += (u32)n;
-    while ((r = mx_ps_next(m->raw, m->raw_have, &at, &p)) != MX_PS_MORE && r != MX_PS_END) {
+    while ((r = m->is_ts ? mx_ts_next(&m->ts, m->raw, m->raw_have, &at, &p)
+                         : mx_ps_next(m->raw, m->raw_have, &at, &p)) != MX_PS_MORE &&
+           r != MX_PS_END) {
       if (r == MX_PS_VIDEO && p.stream == 0 && m->have + p.bytes <= m->es_max) {
         if (p.has_pts && !m->v_pts_set)
           m->v_pts = p.pts, m->v_pts_set = 1;
@@ -448,13 +476,18 @@ static int fill(struct mx_movie *m, int wait) {
    of a second: the samples must be on the EE well before they are heard).
    For the sound only while 8 reads' room stays free: with the buffer full,
    every read moves all that is not decoded yet down (1.4 MB a read of a
-   1080i film took 2 ms of every 16.7 ms field). Not while the sound's ring
+   1080i film took 2 ms of every 16.7 ms field). A stream's to 2: a
+   server's transcode (Jellyfin's ffmpeg, MPEG-2 at 10 Mbit/s) has its
+   sound up to 900 KiB after the video, and with 8 the sound ran dry
+   while the video's buffer stood full. Not while the sound's ring
    is full: the sound thread runs below this one, and a burst of reads
    (the first: 200 KiB of a PCM AVI's) overflowed it. */
 static void ahead(struct mx_movie *m) {
+  m->info.video_left = m->have - m->pos;
+  m->info.sound_coded = m->a_wr - m->a_rd;
   while (((m->have - m->pos < m->ahead && (!m->want_sound || ring_room(m))) ||
           (m->started && m->pcm_wr - m->pcm_rd < m->rate / 4 && m->a_wr - m->a_rd < ABUF / 2 &&
-           m->have - m->pos + 8 * READ < m->es_max)) &&
+           m->have - m->pos + (m->in_read ? 2 : 8) * READ <= m->es_max)) &&
          fill(m, 0))
     ;
 }
@@ -664,6 +697,8 @@ static struct mx_movie *open_start(const char *path, int (*src)(void *, void *, 
     mx_fio_lseek(m->fd, 0, MX_FIO_SEEK_SET);
   }
   m->is_ps = head[0] == 0 && head[1] == 0 && head[2] == 1 && head[3] == 0xBA;
+  m->is_ts = head[0] == 0x47; /* a transport stream's sync byte */
+  mx_ts_init(&m->ts);
   m->is_avi = head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F';
   if (src && m->is_avi)
     goto fail; /* an AVI is read by its index: a file only */
@@ -754,6 +789,11 @@ static struct mx_movie *open_start(const char *path, int (*src)(void *, void *, 
      a sound thread) */
   if (m->want_sound)
     sound_work(m);
+  /* a transport stream's sound may come later in the bytes than a program
+     stream's (half a megabyte): read on for it, up to a megabyte */
+  while (m->want_sound && !m->rate && (m->mpa_seen || m->lpcm_seen || m->is_ts) &&
+         m->have - m->pos < (1024u << 10) && fill(m, 1))
+    sound_work(m);
   if (m->want_sound && m->rate && snd == 0 && mx_snd_stream_format(m->rate, 16, 2) == 0)
     m->info.sound = 1;
   else
@@ -813,7 +853,7 @@ static int restart(struct mx_movie *m, u32 at, int seek) {
   /* the sound starts again with the first picture shown; what mxsnd still
      holds plays out */
   m->started = m->start_req = 0;
-  m->pcm_rd = m->pcm_wr = m->phase = m->src = m->silence = m->offset = 0;
+  m->pcm_rd = m->pcm_wr = m->phase = m->src = m->silence = m->offset = m->skip = 0;
   m->a_rd = m->a_wr = 0;
   m->mpa_have = 0;
   mx_mp2_init(&m->mp2);

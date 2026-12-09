@@ -3,7 +3,8 @@
 
 /* A movie from a file: MPEG-2 or MPEG-1 video decoded on the IPU
    (<mx/mpeg.h>), alone (.m2v) or in a program stream with sound
-   (<mx/mpegps.h>): LPCM (48 kHz, 16 bits, stereo), MPEG audio layer II
+   (<mx/mpegps.h>) or a transport stream (<mx/mpegts.h>: MPEG audio or
+   AC-3 with it; no seeking in one): LPCM (48 kHz, 16 bits, stereo), MPEG audio layer II
    (<mx/mp2.h>: what an .mpg usually has; a seventh of the EE to decode) or
    AC-3 (<mx/ac3.h>: a DVD's VOB), which plays through <mx/snd.h>'s stream
    in step with the pictures. Or an AVI: MPEG-4 part 2 (Xvid, DivX,
@@ -90,6 +91,9 @@ struct mx_movie_info {
   u32 sound_jumps;        /* times the sound was set right by a jump */
   s32 sound_behind_ms;    /* the sound behind the picture at the last look (ahead: negative) */
   u32 sound_left_ms;      /* sound read and not heard yet */
+  u32 read_bytes;         /* read from the file or stream */
+  u32 video_left;         /* bytes of video read and not decoded yet */
+  u32 sound_coded;        /* bytes of sound read and not decoded yet */
 };
 
 /* Open the file, read its start and the first picture's headers. Returns 0
