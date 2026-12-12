@@ -1,4 +1,4 @@
-# Plan: MXOS's own memory card and SIO2 drivers (mxmc, mxsio2)
+# Plan: MXOS's own memory card and SIO2 drivers (mxmc, sio2hub)
 
 Status (2026-11-16):
 - Step 0 is done (mxio, the settings writer).
@@ -84,14 +84,22 @@ The card driver is also the one part of the card's path we cannot change:
 - Nothing else changes at first: same cache, same speed. Speed is measured in
   step 1 and is its own later step.
 
-**mxsio2.irx** (`libs/maxsdk/iop/sio/mxsio2`) replaces `sio2man`:
-- Same exports, so the prebuilt `padman` keeps working.
-- One lock for all users of the SIO2, with a published function to take it.
+**sio2hub.irx** (`libs/maxsdk/iop/sio/sio2hub`, `docs/sio2hub.md`) is the SIO2 lock:
+- It hooks the sio2man that is loaded (ps2sdk's for the kernel, a game's in
+  neutrino), so sio2man, `padman` and `mcman` stay as they are.
+- One lock for all users of the SIO2, with priority inheritance, the SIO2
+  interrupt for the driver holding it, and ports hidden from sio2man's users.
 - `mx4sio_bd` gets a small fork that takes that lock around its transfers. MX4SIO
-  in slot 2 and a memory card in slot 1 then work at the same time.
+  in slot 2 and a memory card in slot 1 then work at the same time. MMCE too.
+
+A replacement of sio2man (mxsio2, planned until 2026-12-12) is not needed: its
+lock is sio2hub's, and the pads below need no sio2man of our own either. It
+comes back only if ps2sdk's sio2man turns out to cost too much IOP memory or
+latency.
 
 **The pads, later:**
-- Read the SIO2 pads in mxsio2 (or a module of its own on it) each vblank.
+- Read the SIO2 pads each vblank in mxpad, or a module of its own, as a user of
+  sio2man (or a client of sio2hub).
 - Write their state by SIF DMA into `.padarea`, as mxpad does for USB.
 - `padman` and the EE side of its RPC then go.
 - Multitap goes in the same step.
@@ -118,9 +126,9 @@ The card driver is also the one part of the card's path we cannot change:
    - mxio checks the cards through mxmc, without a file.
    - Size and free space for the shell, in the device list.
    - Document both in mx-os.md and kernel.md.
-3. **mxsio2 and the mx4sio_bd fork:**
+3. **sio2hub and the mx4sio_bd fork:**
    - The SIO2 lock, so the kernel can load MX4SIO again (a setting already
-     exists: `storage.mx4sio`).
+     exists: `storage.mx4sio`), and MMCE.
    - Test with a pad, the card and MX4SIO together.
 4. **SIO2 pads in our own module:**
    - `padman` and its RPC go; pad state by SIF DMA as for USB; multitap.
@@ -139,7 +147,5 @@ the same commit.
 - A spare memory card for the write and format tests, so no one's saves are on it.
 - How mcman reports a card change without a handle (`McDetectCard` / the
   probe), and how often it may probe without slowing the pads.
-- Whether the prebuilt `padman` binds to mxsio2's exports unchanged (it imports
-  both `sio2man` and `xsio2man`).
 - PCSX2 emulates the SIO2 at the register level, so steps 1 to 4 can be tried
   there first; card authentication too.
