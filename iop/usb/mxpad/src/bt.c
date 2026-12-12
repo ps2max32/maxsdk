@@ -10,7 +10,13 @@
    The dongle is set up for pads: page scan on (a paired pad connects when
    its PS button is pressed), connections accepted, link keys from a table
    (written at pairing over USB: mxpad.c) or new ones kept (SSP's "just
-   works"). ACL data is only shown yet: L2CAP and HID are step 3. */
+   works"). ACL data is only shown yet: L2CAP and HID are step 3.
+
+   The ACL in pipe is open, with a transfer waiting on it, only while a pad is
+   connected: the OHCI serves the bulk endpoints in turn, a packet each, so a
+   waiting transfer the dongle NAKs costs every other bulk transfer (USB
+   mass storage) a try after each of its packets, 12 packets a frame
+   instead of 15: 750 KiB/s instead of 840 (probe/iop/fileraw.c skip=). */
 
 #include <irx.h>
 #include <intrman.h>
@@ -64,6 +70,9 @@ static u32 ev_have;
 static u8 acl_piece[64] __attribute__((aligned(16)));
 static u8 acl_buf[RX_SIZE];
 static u32 acl_have;
+static UsbEndpointDescriptor *acl_ep; /* the ACL in endpoint, to open its pipe again */
+static volatile u32 acl_tag;          /* of the ACL in transfers: 0 while it is closed */
+static u32 acl_tags;
 
 static void rx_put(u8 type, const u8 *p, u32 n) {
   int st;
@@ -91,8 +100,32 @@ static void ev_next(void) {
 }
 
 static void acl_next(void) {
-  if (!bt.gone)
-    sceUsbdBulkTransfer(bt.acl_in, acl_piece, bt.acl_size, acl_cb, TAG);
+  if (!bt.gone && acl_tag)
+    sceUsbdBulkTransfer(bt.acl_in, acl_piece, bt.acl_size, acl_cb, (void *)acl_tag);
+}
+
+/* the ACL in pipe opened and a transfer on it (a connection came), or closed
+   (the last one went): its waiting transfer ends, aborted */
+static void acl_start(void) {
+  if (acl_tag || bt.gone)
+    return;
+  if (bt.acl_in < 0)
+    bt.acl_in = sceUsbdOpenPipe(bt.id, acl_ep);
+  if (bt.acl_in < 0) {
+    LOG("ACL in pipe: %d\n", bt.acl_in);
+    return;
+  }
+  acl_have = 0;
+  if (!++acl_tags)
+    acl_tags = 1;
+  acl_tag = acl_tags;
+  acl_next();
+}
+static void acl_stop(void) {
+  acl_tag = 0;
+  if (bt.acl_in >= 0)
+    sceUsbdClosePipe(bt.acl_in);
+  bt.acl_in = -1;
 }
 
 static void ev_cb(int result, int bytes, void *arg) {
@@ -112,7 +145,7 @@ static void ev_cb(int result, int bytes, void *arg) {
 }
 
 static void acl_cb(int result, int bytes, void *arg) {
-  if ((u32)arg != bt.gen || bt.gone)
+  if ((u32)arg != acl_tag || bt.gone)
     return;
   if (result == USB_RC_OK && bytes > 0) {
     if (acl_have + (u32)bytes > sizeof acl_buf)
@@ -465,6 +498,7 @@ static void conn_open(u16 handle, const u8 *addr) {
   memset(c, 0, sizeof *c);
   c->used = 1, c->handle = handle, c->slot = -1, c->id = 0x10;
   memcpy(c->addr, addr, 6);
+  acl_start();
   int k = key_find(addr);
   c->kind = k < 0 ? 0 : keys[k].kind;
   if (pair_connecting && !memcmp(addr, pair_addr, 6)) {
@@ -541,6 +575,10 @@ static void conn_close(u16 handle) {
     mxpad_close(c->slot);
   }
   c->used = 0;
+  for (int i = 0; i < CONNS; i++)
+    if (conns[i].used)
+      return;
+  acl_stop();
 }
 
 /* ---- ACL out: from the thread only, one at a time ---- */
@@ -1165,8 +1203,7 @@ static void config_cb(int result, int bytes, void *arg) {
     LOG("set configuration: %d\n", result);
     return;
   }
-  ev_next();
-  acl_next();
+  ev_next(); /* the ACL in pipe: when a pad connects (acl_start) */
   iop_thread_t t = {TH_C, 0, bt_thread, 0x1000, 0x28};
   int th = CreateThread(&t);
   if (th > 0)
@@ -1179,6 +1216,7 @@ static int bt_connect(int id) {
   memset(&bt, 0, sizeof bt);
   bt.used = 1, bt.id = id, bt.gen = ++bt_generation;
   bt.ev_in = bt.acl_in = bt.acl_out = -1;
+  acl_ep = 0, acl_tag = 0;
   bt.ctrl = sceUsbdOpenPipe(id, 0);
   u8 *q = (u8 *)intf, *end = (u8 *)c + c->wTotalLength;
   for (q += q[0]; q < end && q[0] >= 2 && q[1] != USB_DT_INTERFACE; q += q[0]) {
@@ -1189,12 +1227,12 @@ static int bt_connect(int id) {
     u16 size = (u16)(e->wMaxPacketSizeLB | e->wMaxPacketSizeHB << 8);
     if (e->bmAttributes == USB_ENDPOINT_XFER_INT && in && bt.ev_in < 0)
       bt.ev_in = sceUsbdOpenPipe(id, e), bt.ev_size = size > 64 ? 64 : size;
-    else if (e->bmAttributes == USB_ENDPOINT_XFER_BULK && in && bt.acl_in < 0)
-      bt.acl_in = sceUsbdOpenPipe(id, e), bt.acl_size = size > 64 ? 64 : size;
+    else if (e->bmAttributes == USB_ENDPOINT_XFER_BULK && in && !acl_ep)
+      acl_ep = e, bt.acl_size = size > 64 ? 64 : size;
     else if (e->bmAttributes == USB_ENDPOINT_XFER_BULK && !in && bt.acl_out < 0)
       bt.acl_out = sceUsbdOpenPipeAligned(id, e);
   }
-  if (bt.ev_in < 0 || bt.acl_in < 0 || bt.acl_out < 0) {
+  if (bt.ev_in < 0 || !acl_ep || bt.acl_out < 0) {
     LOG("dongle without its pipes\n");
     bt.used = 0;
     return -1;
