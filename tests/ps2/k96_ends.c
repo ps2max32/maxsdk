@@ -87,7 +87,10 @@ int main(int argc, char **argv) {
   struct mx_proc_info self;
   CHECK(entry(me, &self));
   if (argc > 2 && !strcmp(argv[1], "middle")) {
-    /* B: C in front, then its own end beside it */
+    /* B: C in front, then its own end beside it. First in front itself:
+       since kernel version 67 a spawn starts beside and its parent gives it
+       the front after (a start from beside is refused) */
+    t_front_wait();
     int c = spawn(argv[0], "leaf", me);
     CHECK(c > 0);
     mx_printf("k96: B (%d) started C (%d); B ends beside it\n", me, c);
@@ -122,6 +125,7 @@ int main(int argc, char **argv) {
     return t_done("k96");
   }
   if (argc > 1 && !strcmp(argv[1], "victim")) {
+    t_front_wait(); /* as B in middle: in front before its own start */
     int b = spawn(argv[0], "killer", me);
     CHECK(b > 0);
     for (;;) /* beside it, until B ends this one */
