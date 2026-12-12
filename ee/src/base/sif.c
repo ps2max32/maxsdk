@@ -928,6 +928,7 @@ static int server_take(u32 server, u32 cw, int fno) {
   int asked = 0; /* the limit, only when it waits: wait_limit asks the thread's id, a
                     syscall, and a call from an interrupt handler (async) finds it free */
   for (;;) {
+    u32 st = mx_status(); /* before the DI: it clears EIE */
     int was = mx_di(), busy = -1, free = -1;
     for (int i = 0; i < NPKT; i++) {
       if (in_flight[i].client && in_flight[i].server == server)
@@ -935,7 +936,7 @@ static int server_take(u32 server, u32 cw, int fno) {
       else if (!in_flight[i].client && free < 0)
         free = i;
     }
-    int sleeps = (mx_status() & 0x10003u) == 0x10001u;
+    int sleeps = (st & 0x10003u) == 0x10001u;
     if (busy >= 0 && (!sleeps || mx_count() - t0 > SERVER_WAIT)) {
       /* sent anyway, as before the rule: the other's turn ends here */
       u32 *l = mx__sif_overtaken_last;
