@@ -2,7 +2,7 @@
 # sio2hub's exports (common/include/sio2hub.h). The entries left out only
 # return.
 L sio2hub
-V 0101
+V 0102
 F 0000
 E 000 _start
 E 004 sio2hub_claim
@@ -10,3 +10,4 @@ E 005 sio2hub_unclaim
 E 006 sio2hub_lock
 E 007 sio2hub_unlock
 E 008 sio2hub_wait
+E 009 sio2hub_emulate

@@ -37,7 +37,7 @@
 #include <thsemap.h>
 #include <sio2hub.h>
 
-IRX_ID("sio2hub", 1, 1);
+IRX_ID("sio2hub", 1, 2);
 
 extern struct irx_export_table _exp_sio2hub;
 
@@ -55,8 +55,15 @@ static int client = -1; /* the thread in sio2hub_lock, or -1 */
 static int boosted = -1, boosted_prio; /* the holder raised to a waiter's priority, and its own */
 #define NWAIT 8
 static int waiting[NWAIT] = {-1, -1, -1, -1, -1, -1, -1, -1}; /* threads in an init, waiting */
+static init_fn *session_init; /* the owner's init (sio2man's), and its sio2man's major version index */
+static int session_v;
 
-static void hooked_init(init_fn *f)
+/* an emulator's call (hooked_xfer): the thread, inside its session; the
+   session suspended by sio2hub_lock, resumed when the emulator returns */
+static int emu_tid = -1, emu_suspended, emu_v;
+static init_fn *emu_init;
+
+static void hooked_init(init_fn *f, int v)
 {
   int s, self = GetThreadId(), i;
 
@@ -71,6 +78,8 @@ static void hooked_init(init_fn *f)
   if (i < NWAIT)
     waiting[i] = -1;
   owner = self;
+  session_init = f;
+  session_v = v;
   CpuResumeIntr(s);
   f();
 }
@@ -142,10 +151,42 @@ static void take_lock(void)
 
 static u8 claimed[4], hidden[4];
 static sio2_transfer_data_t null_td; /* no transfers: regdata[0] is 0 */
+static struct {
+  sio2hub_emu_fn *fn;
+  void *arg;
+} emu[4];
+static void *orig[2][53];
 
 static int hooked_xfer(xfer_fn *f, sio2_transfer_data_t *td)
 {
   int i;
+
+  /* a transfer to an emulated port: the emulator answers it, inside the
+     caller's session. Only when the emulator's own device takes the SIO2
+     (sio2hub_lock) is the session suspended, and it is resumed when the
+     emulator returns: a transfer the emulator passes on, or answers without
+     its device, keeps the session as sio2man's transfer would */
+  if (td->regdata[0] != 0 && emu[td->regdata[0] & 3].fn != NULL) {
+    int port = td->regdata[0] & 3, self = GetThreadId(), s, held, r;
+
+    CpuSuspendIntr(&s);
+    held = owner == self && emu_tid < 0;
+    if (held) {
+      emu_tid = self;
+      emu_suspended = 0;
+      emu_init = session_init;
+      emu_v = session_v;
+    }
+    CpuResumeIntr(s);
+    r = emu[port].fn(td, emu[port].arg);
+    if (held) {
+      emu_tid = -1;
+      if (emu_suspended)
+        hooked_init(emu_init, emu_v);
+    }
+    if (r)
+      return 1;
+  }
 
   /* a transfer to a hidden port does nothing (sio2man's no-op, so its reset
      behaves as for any transfer) */
@@ -173,17 +214,34 @@ int sio2hub_claim(int port, int flags)
 
 void sio2hub_unclaim(int port)
 {
-  if (port >= 0 && port <= 3)
-    claimed[port] = hidden[port] = 0;
+  int s;
+
+  if (port < 0 || port > 3)
+    return;
+  CpuSuspendIntr(&s);
+  claimed[port] = hidden[port] = 0;
+  emu[port].fn = NULL;
+  CpuResumeIntr(s);
+}
+
+int sio2hub_emulate(int port, sio2hub_emu_fn *fn, void *arg)
+{
+  int s;
+
+  if (fn == NULL || sio2hub_claim(port, 0) != 0)
+    return -1;
+  CpuSuspendIntr(&s);
+  emu[port].arg = arg;
+  emu[port].fn = fn;
+  CpuResumeIntr(s);
+  return 0;
 }
 
 /* ---------------------------------------------------------------- hooks */
 
-#define NENT 53
 static iop_library_t *hooked[2];
-static void *orig[2][NENT];
 
-#define INIT(v, n)  static void init_##v##_##n(void) { hooked_init((init_fn *)orig[v][n]); }
+#define INIT(v, n)  static void init_##v##_##n(void) { hooked_init((init_fn *)orig[v][n], v); }
 #define XFER(v, n)  static int xfer_##v##_##n(sio2_transfer_data_t *td) { return hooked_xfer((xfer_fn *)orig[v][n], td); }
 #define RESET(v, n) static void reset_##v##_##n(void) { hooked_reset((reset_fn *)orig[v][n]); }
 INIT(0, 23) INIT(0, 24) XFER(0, 25) RESET(0, 26) INIT(0, 46) INIT(0, 47) INIT(0, 48) XFER(0, 49) RESET(0, 50)
@@ -360,6 +418,12 @@ void sio2hub_lock(void)
 {
   init_fn *f;
   int s;
+
+  /* called by an emulator inside its caller's session: suspend that */
+  if (emu_tid == GetThreadId() && !emu_suspended && owner == emu_tid) {
+    emu_suspended = 1;
+    hooked_reset((reset_fn *)orig[emu_v][26]);
+  }
 
   take_lock();
   if ((f = sio2man_lock()) != NULL)

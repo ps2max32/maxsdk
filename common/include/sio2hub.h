@@ -19,6 +19,14 @@
      to that port do nothing (they see no device there): for a device that is
      not a memory card or pad, as MX4SIO. A device that is also a memory card
      (MMCE) claims its port with flags 0.
+   - sio2hub_emulate(port, fn, arg) puts an emulated device at a port (a
+     memory card image, a pad): each transfer of sio2man's users to it goes to
+     fn instead of the SIO2. fn runs in the caller's thread, inside its
+     session. When fn reads its own device on the SIO2 (MMCE, MX4SIO:
+     sio2hub_lock), sio2hub suspends that session meanwhile and resumes it
+     when fn returns; a transfer fn passes on, or answers without its device,
+     leaves the session as it is (a game's memory card driver may not
+     expect its session to end in between).
 
    Ports are the SIO2's: 0 and 1 the controller ports, 2 and 3 the memory card
    slots. */
@@ -30,6 +38,13 @@
 /* port 0-3; 0, or -1 for a bad port or a port another driver claimed */
 int sio2hub_claim(int port, int flags);
 void sio2hub_unclaim(int port);
+
+/* fn(td, arg): td is the transfer, sio2man's sio2_transfer_data_t (sio2man.h):
+   fn fills in what the device answers, and the stat words. Returns 1 when it
+   answered, 0 to let the SIO2 do the transfer. port 0-3; 0, or -1 for a bad
+   or claimed port. sio2hub_unclaim(port) takes the emulator away. */
+typedef int sio2hub_emu_fn(void *td, void *arg);
+int sio2hub_emulate(int port, sio2hub_emu_fn *fn, void *arg);
 
 /* the SIO2 for the caller alone, until sio2hub_unlock; not nested */
 void sio2hub_lock(void);

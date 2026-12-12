@@ -1,6 +1,6 @@
 # sio2hub: one owner of the SIO2
 
-`iop/sio/sio2hub` (`sio2hub.irx`, library `sio2hub` 1.1, `common/include/sio2hub.h`).
+`iop/sio/sio2hub` (`sio2hub.irx`, library `sio2hub` 1.2, `common/include/sio2hub.h`).
 
 ## Why
 
@@ -51,23 +51,28 @@ sio2hub hooks sio2man once and gives the other drivers a small interface.
 - **Hidden ports** (`sio2hub_claim(port, SIO2HUB_HIDE)`): sio2man's transfers to that port do
   nothing, so mcman sees no card there (MX4SIO). A device that is also a memory card (MMCE)
   claims with flags 0.
+- **Emulated ports** (`sio2hub_emulate(port, fn, arg)`): each transfer of sio2man's users to that
+  port goes to `fn` first, which answers it (returns 1) or lets the SIO2 do it (0). `fn` runs in
+  the caller's thread, inside its session. When `fn` reads its own device on the SIO2
+  (`sio2hub_lock`: a card image on MMCE or MX4SIO), sio2hub suspends the caller's session (its
+  reset) and resumes it (its init) when `fn` returns. A transfer `fn` passes on, or answers
+  without its device, leaves the session alone: a game's mcman (Bust A Move's 1.x) hangs in a
+  loop of retries when its session is ended and taken again around every transfer.
 
 ## Users
 
 - **neutrino**: `mmceman.irx` (loader) and `mmcefhi.irx` (in game) through a small shim for
-  mmceman's `sio2man_hook.h`; `sio2hub.irx` is loaded before them in both environments. Next:
-  neutrino's `mx4sio_bd_mini`, then `mc_emu`.
+  mmceman's `sio2man_hook.h`; `sio2hub.irx` is loaded before them in both environments.
+  `mx4sio_bd_mini` claims its port hidden. `mc_emu` emulates the card slots with
+  `sio2hub_emulate` (it hooks sio2man only for the MC2 modules, which drive the SIO2's DMA
+  themselves).
 - **MXOS**: MX4SIO and MMCE beside the memory card in slot 1 (`docs/mxmc-plan.md`, step 3, which
   planned a sio2man replacement, mxsio2, for this lock). sio2hub works on ps2sdk's sio2man as
   the kernel loads it, so no replacement is needed for the lock.
 
 ## Next
 
-1. MX4SIO on sio2hub: claim with `SIO2HUB_HIDE`, its own hooks go.
-2. The drivers wait with `sio2hub_wait` in place of polling SIO2 stat (mmce's upstream code
-   polls with interrupts off; `mx4sio_bd` polls between its DMA interrupts).
-3. Emulation clients: a per-port callback for sio2man's transfers (memory card and pad
-   emulation), with the lock let go while the callback reads its backing device (which may be
-   on the SIO2 itself: a card image on MX4SIO or MMCE). This replaces mc_emu's hooks.
-4. Tests: a pad, the memory card and MX4SIO or MMCE together, on PCSX2 (it emulates the SIO2 at
+1. `mx4sio_bd` still polls between its DMA interrupts: wait with `sio2hub_wait` there too.
+2. Pad emulation on `sio2hub_emulate`.
+3. Tests: a pad, the memory card and MX4SIO or MMCE together, on PCSX2 (it emulates the SIO2 at
    the register level) and on the PS2.
