@@ -4,7 +4,7 @@
 
    Ways to do a command:
      0 chain   CBW, wait; 4 KiB transfers, each started from the callback of the
-               last (what usbmass_bd does); CSW, wait
+               last (what mxumass does); CSW, wait
      1 q4      CBW, wait; all data queued at once, 4 KiB each; CSW, wait
      2 q8      the same, 8 KiB each (a transfer may touch two 4 KiB pages)
      3 all4    CBW, data in 4 KiB and CSW all queued at once, one wait
@@ -505,7 +505,33 @@ check:;
          sum0 == sum1 ? "the same" : "DIFFERS");
 }
 
-static int timing_only, write_only;
+static int timing_only, write_only, fsmps_only;
+static int test(int m, u32 size, u32 *lba);
+static u32 sum_of(int mode);
+
+/* HcFmInterval's FSLargestDataPacket (bits 30..16): the HC starts no packet
+   when its counter (loaded with it at each frame's start, counting down) is
+   below the packet. usbd leaves 0x2778 (10104, the OHCI formula's (FI - 210)
+   * 6 / 7), so a frame's last ~1900 bit times stay unused. Larger values,
+   each timed and read with whole commands queued (all8). */
+static void fsmps(void) {
+  static const u32 vals[] = {0x2778, 0x2900, 0x2A00, 0x2B00, 0x2C00, 0x2D00, 0x2E00, 0x2778};
+  u32 fmi = OHCI[13], lba = START_LBA, ref = sum_of(4);
+  printf("usbraw: fsmps: fminterval %x, check sum %x\n", fmi, ref);
+  for (u32 i = 0; i < sizeof vals / sizeof *vals; i++) {
+    OHCI[13] = (fmi & 0x80003FFFu) | vals[i] << 16;
+    DelayThread(2000);
+    char name[8] = {'f', "0123456789ABCDEF"[vals[i] >> 12 & 15], "0123456789ABCDEF"[vals[i] >> 8 & 15],
+                    "0123456789ABCDEF"[vals[i] >> 4 & 15], "0123456789ABCDEF"[vals[i] & 15], 0};
+    timing_round(name, lba, 20), lba += 128;
+    u32 sum = sum_of(4);
+    printf("usbraw: fsmps %x: fminterval now %x, check sum %x%s\n", vals[i], OHCI[13], sum,
+           sum == ref ? "" : " DIFFERS");
+    if (test(4, 128 * KB, &lba) || test(4, 64 * KB, &lba))
+      break;
+  }
+  OHCI[13] = fmi;
+}
 
 static void run(void) {
   static const u32 sizes[] = {4 * KB, 16 * KB, 32 * KB, 64 * KB, 128 * KB};
@@ -563,6 +589,10 @@ static void run(void) {
 
   if (timing_only) {
     timing();
+    return;
+  }
+  if (fsmps_only) {
+    fsmps();
     return;
   }
   if (write_only) {
@@ -667,6 +697,7 @@ static sceUsbdLddOps driver = {0, 0, "usbraw", probe, connect, disconnect, 0, 0,
 int _start(int argc, char **argv) {
   timing_only = argc > 1 && !strcmp(argv[1], "timing");
   write_only = argc > 1 && !strcmp(argv[1], "write");
+  fsmps_only = argc > 1 && !strcmp(argv[1], "fsmps");
   iop_sema_t s = {0, 0, 0, 1};
   iop_sema_t d = {0, 0, 0, 1};
   iop_thread_t work = {TH_C, 0, worker, 0x1000, 0x40};
