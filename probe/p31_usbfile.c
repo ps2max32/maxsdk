@@ -3,7 +3,7 @@
    word its own byte offset), then writes a temporary file, reads it back and
    removes it.
 
-     p31_usbfile <usbmass_bd.irx> [read|all [fileraw.irx]]
+     p31_usbfile <mxumass.irx> [read|all [fileraw.irx]]
 
    With read it does not write: for a driver that makes faults. A last module
    is loaded when the device is there: probe/iop/fileraw.c. */

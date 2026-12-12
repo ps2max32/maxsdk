@@ -6,7 +6,7 @@
 
    With "timing" usbraw only times the packets within USB frames.
 
-   usbmass_bd must not be loaded: the device goes to the first class driver. */
+   mxumass must not be loaded: the device goes to the first class driver. */
 
 #include <mx/iop.h>
 #include <mx/mx.h>

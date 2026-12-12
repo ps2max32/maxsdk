@@ -1,7 +1,7 @@
 #ifndef _MODULE_DEBUG_H
 #define _MODULE_DEBUG_H
 
-#define MODNAME   "usbmass_bd"
+#define MODNAME   "mxumass"
 #ifndef MINI_DRIVER
 #define M_PRINTF(format, args...) printf(MODNAME ": " format, ##args)
 #else

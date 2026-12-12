@@ -208,7 +208,7 @@ kernel loads the module with its others, and goes the plain way without it, or f
 - CLOSE's words and answer are in the kernel's own memory: at the VM's end it comes after
   `mx__vm_shutdown`, when the pool's window (where the pages' buffer is) is gone.
 - The queue, the writes and the reads are whole sectors: from an address that is not a multiple
-  of 4 usbmass_bd writes a sector per command, and a page took 124 ms, not 34.
+  of 4 the USB driver (mxumass) writes a sector per command, and a page took 124 ms, not 34.
 Measured with the swap file on a USB stick (ROM 2.20), the whole run, plain and through mxswap:
 `vm11` 10.5 and 3.2 s, `vm16` 6.4 and 2.4, `k82` 8.3 and 2.2, `vm45` (pages that do not compress,
 more than the stick takes) 33.0 and 32.9. `tests/ps2/k87_mxswap.c`; on PCSX2 with
@@ -252,7 +252,7 @@ comes after that, `kroot_tick` attaches the swap file (`kswap_reload`) and, with
 front, runs `after_program`, which starts the shell. Notifications (`MX_NOTIFY_DEVICE`, action
 Storage): "System folder ready", "System folder found" (without the setting), "No system
 folder" (urgent, resolved when it comes). The storage drivers follow the settings
-(`storage_wanted`): `storage.usb` (`usbmass_bd`) and `storage.ata` (`mxata`) unless `off`,
+(`storage_wanted`): `storage.usb` (`mxumass`) and `storage.ata` (`mxata`) unless `off`,
 `storage.mx4sio` (`mx4sio_bd`) when `on`, and the one of `system.root`'s device always. On PCSX2
 the folder is looked up at once (`emu_main`; `host:root.txt` imported as `system.root`, as the
 other test files), no wait. `INIT.ELF`'s return no longer prints the test end marker (a console
@@ -1254,7 +1254,7 @@ placed as before. On PCSX2 the swap file's setting is `host:swap.txt`.
 
 Also version 26: devices, notifications and the swap file (`ee/dev.c`, `ee/swap.c`; `<mx/dev.h>`,
 `<mx/notify.h>`). The kernel loads the storage drivers after mxpad (`bdm`, `bdmfs_fatfs`,
-`usbmass_bd`, `mxata`; `mx4sio_bd` not: it keeps probing slot 2 and mcman then finds no memory
+`mxumass`, `mxata`; `mx4sio_bd` not: it keeps probing slot 2 and mcman then finds no memory
 card there). mxio watches the devices (`MXIO_WATCH`, `common/include/mxio.h`): bdm's callback
 (`bdm_RegisterCallback`, found by its export table: bdm loads after mxio) for the drives, and
 each card every second: through mxmc's library `mxmc` (`common/include/mxmc.h`, found at run
@@ -1836,7 +1836,7 @@ of mxeth that builds its own frames, lwIP not used at all. Any other path, and `
 without HELLO, takes the driver through ioman. In 32 KiB, measured on a PS2: 7.6 MiB/s reading and
 4.6 MiB/s writing on `host:`, against 2.1 and 1.6 through FILEIO (mxfast on mxeth: a 32 KiB read 4.0 ms,
 a write 6.4 ms). On USB the PS2's host controller carries 937 KiB/s
-(15 packets of 64 bytes a frame, the same on two different sticks); `iop/usb/usbmass_bd` queues a whole command at once and reads
+(15 packets of 64 bytes a frame, the same on two different sticks); `iop/usb/mxumass` (maxsdk's USB mass storage driver, from ps2sdk's usbmass_bd) queues a whole command at once and reads
 64 KiB at 922 KiB/s on the IOP, against 719 for ps2sdk's driver. A program reading 64 KiB a call gets
 903 KiB/s through mxio, 843 at 16 KiB. Writes reach 706 KiB/s at 16 KiB and 761 at 32 KiB (mxio's
 largest write): they take about 12.8 packets a frame, and a write's CSW is only asked for

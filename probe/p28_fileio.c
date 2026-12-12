@@ -4,7 +4,7 @@
 
      p28_fileio <file on usb0:> [the IOP modules of USB: mc0:/MXOS]
 
-   Uses the drivers as the shell does: bdm, bdmfs_fatfs, usbd, usbmass_bd from
+   Uses the drivers as the shell does: bdm, bdmfs_fatfs, usbd, mxumass from
    mc0:/MXOS. Nothing is written to the memory card. */
 
 #include <mx/iop.h>
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   static const char *const modules[] = {"mc0:/MXOS/bdm.irx", "mc0:/MXOS/bdmfs_fatfs.irx",
-                                        "mc0:/MXOS/usbd.irx", "mc0:/MXOS/usbmass_bd.irx"};
+                                        "mc0:/MXOS/usbd.irx", "mc0:/MXOS/mxumass.irx"};
   for (u32 i = 0; i < 4; i++)
     mx_printf("p28: %s: %d\n", modules[i], load(modules[i]));
   int d = -1;

@@ -13,7 +13,7 @@ static const char *const names[] = {
     "chime.irx", "poweroff.irx", "mxdev9.irx", "mxeth.irx", "mxnet.irx", "mxfast.irx",
     "ioptrap.irx", "ps2link.irx", "sio2man.irx", "mcman.irx", "mcserv.irx",
     "padman.irx", "libsd.irx", "audsrv.irx", "mxio.irx", "mxsock.irx", "bdm.irx", "bdmfs_fatfs.irx",
-    "usbd.irx", "usbmass_bd.irx", "mx4sio_bd.irx", "MXSHELL.ELF"};
+    "usbd.irx", "mxumass.irx", "mx4sio_bd.irx", "MXSHELL.ELF"};
 
 static u8 a[262144] MX_ALIGNED(64), b[262144] MX_ALIGNED(64);
 
