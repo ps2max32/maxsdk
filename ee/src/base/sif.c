@@ -111,10 +111,22 @@ static u32 sif_epoch;
    program's mxsock RECV and the kernel's MXSOCK_NET_CONFIG). The kernel's
    SIF is everyone's, so the servers in use are counted here, for all
    threads and processes: a call to a server with one in flight waits
-   (asleep) for its RPC_END. An IOP reset frees them all. */
+   (asleep) for its RPC_END. An IOP reset frees them all, and so does the
+   end of a program for the calls it gives up (mx__sif_calls_finish). A
+   turn never waits for good: after SERVER_WAIT the call is sent anyway
+   (as before this rule) and counted in mx__sif_overtaken, with the turn it
+   did not wait for in mx__sif_overtaken_last (server, client word, function,
+   milliseconds it had been in flight): a turn whose answer never came. */
 static struct {
   u32 server, client; /* client: the word sent (client_word), 0 free */
+  u32 fno, t0;        /* the call's function and when it was sent (mx_count) */
+  s32 pkt;            /* its packet (pkt_pool), -1 before rpc_alloc */
 } in_flight[NPKT];
+#define SERVER_WAIT (2 * MX_EE_HZ)
+u32 mx__sif_overtaken, mx__sif_overtaken_last[4];
+static void flight_free(int i) {
+  in_flight[i].client = 0, in_flight[i].server = 0, in_flight[i].pkt = -1;
+}
 
 static volatile u32 *uw(void *p) { return (volatile u32 *)MX_UNCACHED(p); }
 
@@ -444,7 +456,7 @@ static int sif0_handler(int ch, void *arg, void *addr) {
     if (pkt[8] == CMD_RPC_CALL)
       for (int i = 0; i < NPKT; i++)
         if (in_flight[i].client == pkt[7])
-          in_flight[i].client = 0, in_flight[i].server = 0;
+          flight_free(i);
     rpc_free(c->pkt);
     c->done = 1;
     if (c->sleeping)
@@ -905,25 +917,49 @@ int mx__sif_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize, 
 }
 
 /* -1: no packet (rpc_alloc), the call not sent: done, as one that gave up */
-/* the server's turn (in_flight): taken for the client word cw; waits while
-   another call to it is in flight, asleep when it can (a thread with
-   interrupts on), else spinning (the answer's interrupt frees it) */
-static int server_take(u32 server, u32 cw) {
+/* the server's turn (in_flight): taken for the client word cw, the turn's
+   index, or -1 (the thread's SIF limit passed). Waits, asleep, while
+   another call to the server is in flight; not where it cannot sleep
+   (interrupts off: the answer's interrupt would never come), and at most
+   SERVER_WAIT: then the turn it waits for is taken over (a call whose
+   answer never came; counted) */
+static int server_take(u32 server, u32 cw, int fno) {
   u32 t0 = mx_count(), limit = 0;
   int asked = 0; /* the limit, only when it waits: wait_limit asks the thread's id, a
                     syscall, and a call from an interrupt handler (async) finds it free */
   for (;;) {
-    int was = mx_di(), busy = 0, free = -1;
+    int was = mx_di(), busy = -1, free = -1;
     for (int i = 0; i < NPKT; i++) {
       if (in_flight[i].client && in_flight[i].server == server)
-        busy = 1;
+        busy = i;
       else if (!in_flight[i].client && free < 0)
         free = i;
     }
-    if (!busy && free >= 0) {
+    int sleeps = (mx_status() & 0x10003u) == 0x10001u;
+    if (busy >= 0 && (!sleeps || mx_count() - t0 > SERVER_WAIT)) {
+      /* sent anyway, as before the rule: the other's turn ends here */
+      u32 *l = mx__sif_overtaken_last;
+      mx__sif_overtaken++;
+      l[0] = server, l[1] = in_flight[busy].client, l[2] = in_flight[busy].fno;
+      l[3] = (mx_count() - in_flight[busy].t0) / (MX_EE_HZ / 1000);
+      flight_free(busy);
+      if (free < 0)
+        free = busy;
+      busy = -1;
+    }
+    if (busy < 0 && free < 0 && (!sleeps || mx_count() - t0 > SERVER_WAIT)) {
+      /* every turn taken (not one of this server's): the oldest goes */
+      free = 0;
+      for (int i = 1; i < NPKT; i++)
+        if (mx_count() - in_flight[i].t0 > mx_count() - in_flight[free].t0)
+          free = i;
+      mx__sif_overtaken++;
+    }
+    if (busy < 0 && free >= 0) {
       in_flight[free].server = server, in_flight[free].client = cw;
+      in_flight[free].fno = (u32)fno, in_flight[free].t0 = mx_count(), in_flight[free].pkt = -1;
       mx_irq_restore(was);
-      return 0;
+      return free;
     }
     mx_irq_restore(was);
     /* the kernel's limit for this thread, as rpc_alloc's */
@@ -935,25 +971,30 @@ static int server_take(u32 server, u32 cw) {
     }
     if (ndeferred)
       send_deferred();
-    if ((mx_status() & 0x10003u) == 0x10001u)
-      mx_sleep_us(100);
+    mx_sleep_us(100);
   }
 }
 
 static int sif_send_call(struct mx_sif_client *c, int fno, const void *send, u32 ssize,
                          void *recv, u32 rsize) {
   u32 cw = client_word(c);
-  u8 *p = server_take(c->server, cw) < 0 ? 0 : rpc_alloc();
+  int turn = server_take(c->server, cw, fno);
+  u8 *p = turn < 0 ? 0 : rpc_alloc();
   if (!p) {
     int was = mx_di();
-    for (int i = 0; i < NPKT; i++)
-      if (in_flight[i].client == cw)
-        in_flight[i].client = 0, in_flight[i].server = 0;
+    if (turn >= 0 && in_flight[turn].client == cw)
+      flight_free(turn);
     mx_irq_restore(was);
     c->pkt = 0;
     c->done = 1;
     client_done(c); /* client_word's pin */
     return -1;
+  }
+  {
+    int was = mx_di();
+    if (in_flight[turn].client == cw)
+      in_flight[turn].pkt = (s32)((p - pkt_pool[0]) / RPC_PKT_SIZE);
+    mx_irq_restore(was);
   }
   volatile u32 *w = uw(p);
   c->pkt = p;
@@ -2121,7 +2162,7 @@ int mx_iop_reset(const char *arg) {
   if (!mx_sif_ready() && mx_sif_init() < 0)
     return -1;
   for (int i = 0; i < NPKT; i++) /* the IOP's servers go with it */
-    in_flight[i].client = 0, in_flight[i].server = 0;
+    flight_free(i);
   u32 n = 0;
   if (arg)
     for (; arg[n] && n < sizeof pkt.arg - 1; n++)
@@ -2192,6 +2233,8 @@ static int reset_wait(void) {
   mx_sif_exit();
   sif_epoch++;
   pkt_busy = 0;
+  for (int i = 0; i < NPKT; i++) /* the IOP's servers went with it (the kernel's reset too) */
+    flight_free(i);
   ndeferred = 0;
   for (int i = 0; i < 32; i++)
     sregs[i] = 0;
@@ -2329,6 +2372,14 @@ int mx__sif_calls_finish(void) {
   /* the rest given up: their answers would land in freed packets */
   left += __builtin_popcount(pkt_busy & ~live) << 8;
   given_up += (u32)__builtin_popcount(pkt_busy & ~live);
+  {
+    /* their servers' turns too: an answer that comes yet finds none */
+    int was = mx_di();
+    for (int i = 0; i < NPKT; i++)
+      if (in_flight[i].client && in_flight[i].pkt >= 0 && (pkt_busy & ~live & (1u << in_flight[i].pkt)))
+        flight_free(i);
+    mx_irq_restore(was);
+  }
   pkt_busy &= live;
   return left;
 }

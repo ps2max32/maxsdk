@@ -442,8 +442,14 @@ Version 67 (2026-12-09, mx OS plan step 11): a spawn is started beside.
   about the 600th call); two processes on one server (the shell and a program on mxsock or
   mxsnd) are the same. Now a call to a server with one in flight waits for its RPC_END (asleep
   in a thread, 100 µs at a time; within the thread's SIF limit, `mx__sif_wait_limit`); an IOP
-  reset frees them. All processes' calls are the kernel's (`sif_call`), so the rule is the
-  system's; programs need no rebuild.
+  reset (the kernel's too) frees them, and so does a program's end for the calls it gives up
+  (`mx__sif_calls_finish`). A turn never waits for good: where the caller cannot sleep
+  (interrupts off) and after 2 s the call is sent anyway, as before the rule, and the log says
+  so in red after the next end (`SIF: n calls sent past a busy server; the last: server, client,
+  function, ms in flight`): a turn whose answer never came. Without the 2 s a turn left by such
+  a call stopped every later call to its server; on a SCPH-90006 the command thread then never
+  loaded `k75_cwd`'s third child (the EE silent, every IOP server idle). All processes' calls
+  are the kernel's (`sif_call`), so the rule is the system's; programs need no rebuild.
 - The PCSX2 build (`make emu`) has the network when the runner puts its modules beside it
   (`PCSX2_NET=sockets`; below, "PCSX2"), and prints its SIF-stuck reports and thread dumps
   (`hang_note`) on the console.
