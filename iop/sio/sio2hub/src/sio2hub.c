@@ -28,6 +28,7 @@
    of waiting inits that no longer waits (status RUN or READY). */
 #include <irx.h>
 #include <intrman.h>
+#include <kerr.h>
 #include <loadcore.h>
 #include <sio2man.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@
 #include <thsemap.h>
 #include <sio2hub.h>
 
-IRX_ID("sio2hub", 1, 2);
+IRX_ID("sio2hub", 1, 3);
 
 extern struct irx_export_table _exp_sio2hub;
 
@@ -333,17 +334,54 @@ static void unhook_sio2man(int v)
   relink(lib);
 }
 
-static iop_library_t *loadcore;
+static iop_library_t *loadcore, *intrman;
 static int (*register_orig)(iop_library_t *lib);
+
+/* A sio2man that starts (a game loading its own) resets the SIO2 (SIO2_CTRL)
+   and registers its interrupt right after registering its library. Done while
+   a driver's transfer is on the SIO2, that transfer never ends. So the thread
+   that registers a sio2man takes the lock first, and keeps it until the
+   sio2man has registered its interrupt (register_intr_hook), at the latest
+   for STARTING_USEC; an alarm gives it back. */
+#define STARTED_USEC  1000
+#define STARTING_USEC 100000
+static int registrar = -1; /* the thread starting a sio2man, holding the lock */
+
+static unsigned int registrar_alarm(void *arg)
+{
+  (void)arg;
+  if (registrar >= 0) {
+    registrar = -1;
+    iSignalSema(lock);
+  }
+  return 0;
+}
+
+static void registrar_release_in(u32 usec)
+{
+  iop_sys_clock_t c;
+
+  CancelAlarm(registrar_alarm, NULL);
+  USec2SysClock(usec, &c);
+  SetAlarm(&c, registrar_alarm, NULL);
+}
 
 /* hooked before it is registered, so the modules that import it link to the
    hooks; unhooked again when the registration is refused (a duplicate) */
 static int register_hook(iop_library_t *lib)
 {
-  int r, v;
+  int r, v, self, s;
 
   if (!is_sio2man(lib))
     return register_orig(lib);
+  self = GetThreadId();
+  if (registrar != self && owner != self && client != self) {
+    take_lock();
+    CpuSuspendIntr(&s);
+    registrar = self;
+    registrar_release_in(STARTING_USEC);
+    CpuResumeIntr(s);
+  }
   hook_sio2man(lib);
   r = register_orig(lib);
   v = version_index(lib);
@@ -359,6 +397,60 @@ static int register_hook(iop_library_t *lib)
 static int ef = -1;
 static intrman_intr_handler_data_t *sio2_intr; /* intrman's entry for the SIO2 */
 static intrman_intr_handler_data_t saved;      /* sio2man's handler, while locked */
+static reset_fn *locked_sio2man;                /* the sio2man lock sio2hub_lock took */
+
+/* intrman's RegisterIntrHandler and ReleaseIntrHandler, hooked: while locked
+   the SIO2's entry holds sio2hub's handler, so a sio2man that starts then
+   (a game loading its own while a driver reads) registers into saved, which
+   the unlock puts back. Without this its handler was refused, its transfers
+   never completed and its first pad transfer held the SIO2 for ever. */
+static int (*register_intr_orig)(int irq, int mode, int (*handler)(void *), void *arg);
+static int (*release_intr_orig)(int irq);
+
+static int register_intr_hook(int irq, int mode, int (*handler)(void *), void *arg)
+{
+  int s;
+
+  /* a starting sio2man has reset the SIO2: soon give the lock back */
+  if (irq == IOP_IRQ_SIO2 && !QueryIntrContext() && registrar >= 0 && registrar == GetThreadId()) {
+    CpuSuspendIntr(&s);
+    registrar_release_in(STARTED_USEC);
+    CpuResumeIntr(s);
+  }
+
+  if (irq == IOP_IRQ_SIO2 && !QueryIntrContext()) {
+    CpuSuspendIntr(&s);
+    if (client >= 0) {
+      if (saved.handler != NULL) {
+        CpuResumeIntr(s);
+        return KE_FOUND_HANDLER;
+      }
+      saved.handler = (void *)((u32)handler | (mode & 3));
+      saved.userdata = arg;
+      CpuResumeIntr(s);
+      return 0;
+    }
+    CpuResumeIntr(s);
+  }
+  return register_intr_orig(irq, mode, handler, arg);
+}
+
+static int release_intr_hook(int irq)
+{
+  int s;
+
+  if (irq == IOP_IRQ_SIO2 && !QueryIntrContext()) {
+    CpuSuspendIntr(&s);
+    if (client >= 0) {
+      int r = saved.handler != NULL ? 0 : KE_NOTFOUND_HANDLER;
+      saved.handler = NULL;
+      CpuResumeIntr(s);
+      return r;
+    }
+    CpuResumeIntr(s);
+  }
+  return release_intr_orig(irq);
+}
 
 static int intr_handler(void *arg)
 {
@@ -428,6 +520,7 @@ void sio2hub_lock(void)
   take_lock();
   if ((f = sio2man_lock()) != NULL)
     f();
+  locked_sio2man = f != NULL ? sio2man_unlock() : NULL;
   ClearEventFlag(ef, 0);
   CpuSuspendIntr(&s);
   client = GetThreadId();
@@ -453,11 +546,15 @@ void sio2hub_unlock(void)
     DisableIntr(IOP_IRQ_SIO2, &old);
   }
   *sio2_intr = saved;
+  client = -1;
+  f = locked_sio2man;
+  locked_sio2man = NULL;
   CpuResumeIntr(s);
-  if ((f = sio2man_unlock()) != NULL)
+  /* only the sio2man locked above: one that registered while locked has
+     not been */
+  if (f != NULL)
     f();
   CpuSuspendIntr(&s);
-  client = -1;
   if (boosted >= 0) {
     tid = boosted;
     prio = boosted_prio;
@@ -497,17 +594,24 @@ int _start(int argc, char *argv[])
   for (lib = GetLoadcoreInternalData()->let_next; lib != NULL; lib = lib->prev) {
     if (loadcore == NULL && memcmp(lib->name, "loadcore", 8) == 0)
       loadcore = lib;
+    if (intrman == NULL && memcmp(lib->name, "intrman", 8) == 0)
+      intrman = lib;
     if (is_sio2man(lib) && (v = version_index(lib)) >= 0 && hooked[v] == NULL) {
       hook_sio2man(lib);
       relink(lib);
     }
   }
-  if (loadcore == NULL || RegisterLibraryEntries(&_exp_sio2hub) != 0)
+  if (loadcore == NULL || intrman == NULL || RegisterLibraryEntries(&_exp_sio2hub) != 0)
     return MODULE_NO_RESIDENT_END;
   CpuSuspendIntr(&s);
   register_orig = loadcore->exports[6];
   loadcore->exports[6] = register_hook;
+  register_intr_orig = intrman->exports[4];
+  intrman->exports[4] = register_intr_hook;
+  release_intr_orig = intrman->exports[5];
+  intrman->exports[5] = release_intr_hook;
   CpuResumeIntr(s);
   relink(loadcore);
+  relink(intrman);
   return MODULE_RESIDENT_END;
 }

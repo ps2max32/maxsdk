@@ -1,6 +1,6 @@
 # sio2hub: one owner of the SIO2
 
-`iop/sio/sio2hub` (`sio2hub.irx`, library `sio2hub` 1.2, `common/include/sio2hub.h`).
+`iop/sio/sio2hub` (`sio2hub.irx` 1.3, library `sio2hub` 1.2, `common/include/sio2hub.h`).
 
 ## Why
 
@@ -48,6 +48,15 @@ sio2hub hooks sio2man once and gives the other drivers a small interface.
 - **The SIO2 interrupt** is sio2hub's while locked: `sio2hub_wait` sleeps until it comes (with a
   timeout by alarm, or none), and acknowledges it. sio2man's handler goes back at the unlock.
   A driver needs no busy wait for the end of a transfer.
+- **A sio2man that starts later** (a game loading its own while a driver reads, e.g. Macross
+  under neutrino with MMCE): its start resets the SIO2 (`SIO2_CTRL`) right after it registers
+  its library, then registers its interrupt. The thread that registers a sio2man therefore takes
+  the lock first and keeps it until that sio2man has registered its interrupt (an alarm gives it
+  back, at the latest after 100 ms), so no driver's transfer is on the SIO2 during the reset.
+  intrman's `RegisterIntrHandler` and `ReleaseIntrHandler` are hooked too: a SIO2 handler
+  registered while locked goes into the one the unlock puts back. Before, such a handler was
+  refused, the driver's transfer never ended, and the game's first pad transfer held the SIO2
+  for ever.
 - **Hidden ports** (`sio2hub_claim(port, SIO2HUB_HIDE)`): sio2man's transfers to that port do
   nothing, so mcman sees no card there (MX4SIO). A device that is also a memory card (MMCE)
   claims with flags 0.
