@@ -267,9 +267,18 @@ static void **mxmc(void) {
   return table;
 }
 
+/* an MMCE (mmceman.irx, devices mmce0: and mmce1:) is a memory card with an
+   SD card behind it: asked once when a card comes into a slot, by opening
+   mmceman's root there. A plain card does not answer mmceman's commands;
+   without mmceman there is no such device. */
+static int mmce_there(int slot) {
+  return open_root(slot ? "mmce1:" : "mmce0:") > 0;
+}
+
 /* the memory cards: through mxmc, else (the ROM's or ps2sdk's mcman) by
-   opening their root */
+   opening their root; an MMCE's SD card beside its card */
 static void cards(struct mxio_devs *t) {
+  static int card_was[2], mmce[2];
   void **m = mxmc();
   for (int slot = 0; slot < 2; slot++) {
     const char *name = slot ? "mc1:" : "mc0:";
@@ -279,10 +288,17 @@ static void cards(struct mxio_devs *t) {
       continue;
     }
     struct mxmc_card c;
-    if (((mxmc_card_fn *)m[MXMC_CARD])(slot, &c) != MXMC_READY)
+    if (((mxmc_card_fn *)m[MXMC_CARD])(slot, &c) != MXMC_READY) {
+      card_was[slot] = mmce[slot] = 0;
       continue;
+    }
     add(t, name, 1, 1, c.size);
     t->d[t->n - 1].free_lo = c.free;
+    if (!card_was[slot])
+      mmce[slot] = mmce_there(slot);
+    card_was[slot] = 1;
+    if (mmce[slot])
+      add(t, slot ? "mmce1:" : "mmce0:", 6 /* MX_DEV_MMCE */, 0, 0);
   }
 }
 

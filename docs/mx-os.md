@@ -42,13 +42,13 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   on another a mode is the BIOS's or fails (`mx_video_set` returns -1: set another one). Run `examples/display` on each console the kernel is brought to.
 - Settings (kernel version 27, `<mx/setting.h>`): one store of the system's settings,
   `mc0:/MXOS/SETTINGS.DAT` (keys such as `system.root`, `net.ip`, `swap.path`, `shell.path`,
-  `service`, `storage.mx4sio`, `pad.swap_xo`, `video.mode`; values are text). Any program reads them
+  `service`, `storage.mx4sio`, `storage.mmce`, `pad.swap_xo`, `video.mode`; values are text). Any program reads them
   (`mx_setting_get`, `mx_setting_list`); only the shell changes them (`mx_setting_set`), and every
   process with events gets `MX_EVENT_SETTING`. The kernel writes the file a few seconds after the
   last change. The files below (`SERVICES.CFG`, `SHELL.CFG`, `SWAP.CFG`, `IPCONFIG.DAT`) are only
   imported once, when there is no store yet.
 - Services: the kernel starts the program `mc0:/MXOS/SERVICES.CFG` names (a path and its
-  arguments) at the boot and after a restart; it stays beside every program in front
+  arguments; a path without a device is in the kernel's directory, kernel version 68) at the boot and after a restart; it stays beside every program in front
   (kernel version 18). Since version 62 that is a role: the kernel starts it in the background
   and goes on with the boot; its starts are ordinary ones (it claims the free front), and
   `mx_proc_service` only tells it which program the boot started after it. Since version 63 a
@@ -59,10 +59,13 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   downloader beside it) and starts the host's program; without it the kernel
   serves only the reset, execee and the ping.
 - Devices (kernel version 26, `<mx/dev.h>`): the kernel loads the storage drivers at its boot
-  (bdm, its FAT/exFAT file system, USB drives, the HDD) and keeps them; a program never loads a
-  storage IRX. Which ones the settings say (kernel version 47): `storage.usb` and `storage.ata`
-  are on unless `off`; MX4SIO is off unless `storage.mx4sio` = `on`: it shares slot 2 with a memory
-  card and keeps the card from being seen. The driver of the system folder's device is always
+  (bdm, its FAT/exFAT file system, USB drives, the HDD, MX4SIO and MMCE) and keeps them; a
+  program never loads a storage IRX. Which ones the settings say (kernel version 47): `storage.usb`,
+  `storage.ata` and (version 68) `storage.mmce` are on unless `off`; MX4SIO is off unless
+  `storage.mx4sio` = `on`: it hides slot 2 from the memory card driver, so a memory card there is
+  not seen. MX4SIO (`mx4sio0:`) and MMCE (the SD card of a memory card emulator such as SD2PSX:
+  `mmce0:` in slot 1, `mmce1:` in slot 2, kind `MX_DEV_MMCE`) share the SIO2 with the pads and the
+  memory cards through one lock (sio2hub, version 68); an MMCE is a memory card too (`mc0:`/`mc1:`). The driver of the system folder's device is always
   loaded. A change takes effect at the next boot. Devices come and go at any time: `mx_dev_list` (name,
   kind, present, file system, size, free, flags `MX_DEV_SWAP`, `MX_DEV_BUSY`), `mx_dev_gen`,
   `mx_dev_eject` (refused while the swap file or open files are on it), and the hint
@@ -120,12 +123,13 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   space of its own. A program that would take all memory (without VM and without a core heap
   of its own) is not started.
 - The system folder (kernel version 47): the setting `system.root` names the folder MXOS's
-  files are in, on any device: `usb0:/PS2MAX`, `ata0:/PS2MAX`, `mx4sio0:/PS2MAX`. One setting
+  files are in, on any device: `usb0:/PS2MAX`, `ata0:/PS2MAX`, `mx4sio0:/PS2MAX`,
+  `mmce1:/PS2MAX`. One setting
   moves all of them: `shell.path` and `swap.path` without a device (`MXSHELL/MXSHELL.ELF`) are
   in it, and programs that install or keep files (the store) put them there
   (`mx_setting_get("system.root")`). The memory card holds only the kernel, its modules and
   the settings. Without the setting the kernel takes the first of `usb0:/PS2MAX`,
-  `ata0:/PS2MAX`, `mx4sio0:/PS2MAX` that is there, for this boot only (the notification
+  `ata0:/PS2MAX`, `mx4sio0:/PS2MAX`, `mmce1:/PS2MAX`, `mmce0:/PS2MAX` that is there, for this boot only (the notification
   "System folder found"; the shell keeps it by setting `system.root`). A change of
   `system.root` takes effect at the next boot.
 - The boot, in this order (kernel version 47): the IOP and its drivers; then the kernel waits
@@ -170,7 +174,7 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
       else
         shell Q3/QUAKE3.ELF
       fi
-- Start: the kernel loads the ELF (from `host:`, `usb0:`, `mx4sio0:`, `ata0:`, ...) and runs it in a thread
+- Start: the kernel loads the ELF (from `host:`, `usb0:`, `mx4sio0:`, `mmce1:`, `ata0:`, ...) and runs it in a thread
   at priority 64: one of the kernel's own threads for a `libmxk` program of version 10, which
   uses the kernel's threads, semaphores and interrupt dispatch (`kernel.md`, Interrupts and
   threads); any other ELF (a standalone one on `libmx`, ps2sdk's, an older `libmxk`, a loader

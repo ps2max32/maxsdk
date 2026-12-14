@@ -399,6 +399,41 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 68 (2026-12-14, `docs/mxmc-plan.md` step 3): MMCE and MX4SIO beside the memory cards.
+- **Why.** MX4SIO (an SD card adapter in a memory card slot) and MMCE (a memory card emulator with
+  an SD card: SD2PSX, MemCard PRO2, ...) drive the SIO2 themselves, beside sio2man's users (padman,
+  mxmc). ps2sdk's prebuilt `mx4sio_bd` hooked sio2man its own way, so the kernel loaded it only
+  with `storage.mx4sio` = `on`, and MMCE not at all.
+- **The modules** (`apps/mxos/ee/main.c`, `module_names`, after `mxumass`): `sio2hub` (maxsdk's
+  `iop/sio/sio2hub`, `docs/sio2hub.md`: one SIO2 lock with priority inheritance, the SIO2
+  interrupt for its holder, hidden ports), `mx4sio_bd` (now maxsdk's `iop/sio/mx4sio_bd`, ps2sdk's
+  driver on that lock; it hides slot 2 from sio2man's users), `mmceman` (maxsdk's
+  `iop/sio/mmceman`, ps2-mmce's file system driver on that lock, devices `mmce0:` for slot 1 and
+  `mmce1:` for slot 2; one file operation at a time, because each one chooses its slot before it
+  takes the SIO2). `storage_wanted`: `mmceman` unless `storage.mmce` = `off` (or the system
+  folder's device is `mmce`), `mx4sio_bd` as before, `sio2hub` when either is loaded. Both
+  `mmceman` and `mxio` import `ioman` (the ROM's, an iomanX), not `iomanx`, which the kernel's IOP
+  has not: a module that imports it is not loaded.
+- **The device list.** An MMCE is a memory card too: mxio asks once, when a card comes into a
+  slot, whether `mmce0:`/`mmce1:`'s root opens there (`mmce_there`), and lists it (kind
+  `MX_DEV_MMCE`, `<mx/dev.h>`) while the card stays. A plain card does not answer mmceman, so it is
+  asked only that once.
+- **The system folder** is looked for in `mmce1:/PS2MAX` and `mmce0:/PS2MAX` after the others.
+- **The service's path** (`SERVICES.CFG`, the setting `service`) may be without a device: it is
+  then in the kernel's own directory. `make shell` writes `MXLINK.ELF`, so a card boots its own
+  MXLINK from either slot (an MMCE's boot card in slot 1 or 2). A store from before keeps the
+  path it imported.
+- **Booting from an MMCE.** An SD2PSX's boot card with mxboot and `MXOS/` boots this kernel, in
+  slot 1 (`mc0:` and `mmce0:` from one device) or slot 2. The SD2PSX needs the console's
+  MagicGate CIV (`civ.bin`, the user's own) for the ROM to start its system update, and mxboot
+  ticks on the vertical blank (its EE timer writes did not return after that update).
+`tests/ps2/k110_storage.c` prints the device list, a device's root and, with `write`, writes,
+reads back and removes `<dev>/MXTEST`: on a SCPH-70004 with an SD2PSX in slot 2, `mmce1:` writes
+about 540 KiB/s and reads about 1600 KiB/s (`mmce1: speed <file>`: 64 KiB a call or more; 4 KiB
+calls 940). That is with no SIO2 clocks after each byte's ACK, as neutrino's mmcedrv: mmceman's
+own 5 gave 430 and 1210. The 4 KiB DMA transfers themselves take 90 % of a read (build with
+`EXTRA_CFLAGS=-DMMCE_STATS` for the times per MiB).
+
 Version 67 (2026-12-09, mx OS plan step 11): a spawn is started beside.
 - **Why.** Every program was started in front (`exec_elf`): a spawn (`mx_proc_spawn`,
   `mx_proc_spawn_bg`) parked its caller (`exec_park`: a side, its interrupt handlers out), loaded
@@ -1211,7 +1246,7 @@ free (-24), else 30 s later (the card may be out). Without a store the old files
 once: `IPCONFIG.DAT` (`net.ip`, `net.mask`, `net.gw`), `SWAP.CFG` (`swap.path`, `swap.size`),
 `SHELL.CFG` (`shell.path`), `SERVICES.CFG` (`service`); they are not read again after that. The
 kernel's keys: those, `system.root` (version 47), `swap.iop` (version 49), `storage.usb`, `storage.ata` (`off`: not loaded),
-`storage.mx4sio` (`on`: `mx4sio_bd` loaded at the boot) and `pad.swap_ports`,
+`storage.mx4sio` (`on`: `mx4sio_bd` loaded at the boot), `storage.mmce` (version 68; `off`: `mmceman` not loaded) and `pad.swap_ports`,
 `pad.swap_xo` (the home menu's toggles, saved). `mx_setting_get`, `mx_setting_list` (the changes
 after a seq, in their order; a removed key is listed with "") and `mx_setting_seq` for every
 program; `mx_setting_set` for the shell only (-1 for another). A change posts
@@ -1357,7 +1392,8 @@ service is not unparked: the end is cleaned up as usual, the service gets `MX_EV
 the next program in front starts (the shell) unless the service starts one (its
 `mx_proc_spawn` starts a program in front when none runs; -1 while one does). At the boot,
 and after a restart, the kernel starts the service in `mc0:/MXOS/SERVICES.CFG` (since version 27 the
-setting `service`; a path and its arguments; on PCSX2 `host:services.txt`, the runner's `MXSERVICE`) in place of the shell.
+setting `service`; a path and its arguments, the path in the kernel's directory when it has no
+device since version 68; on PCSX2 `host:services.txt`, the runner's `MXSERVICE`) in place of the shell.
 With a service beside, the kernel prints no test end marker: it is the service's (2e-4:
 mxlink's, for the host's runs).
 Since 2026-11-12 the parked programs are a stack of two (`exec.c`'s `parks`, `end.c`'s

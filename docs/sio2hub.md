@@ -77,7 +77,9 @@ sio2hub hooks sio2man once and gives the other drivers a small interface.
   themselves).
 - **MXOS**: MX4SIO and MMCE beside the memory card in slot 1 (`docs/mxmc-plan.md`, step 3, which
   planned a sio2man replacement, mxsio2, for this lock). sio2hub works on ps2sdk's sio2man as
-  the kernel loads it, so no replacement is needed for the lock.
+  the kernel loads it, so no replacement is needed for the lock. Since kernel version 68 the
+  kernel loads `sio2hub.irx`, `iop/sio/mx4sio_bd` (its port hidden; with `storage.mx4sio` = `on`)
+  and `iop/sio/mmceman` (`mmce0:`, `mmce1:`; unless `storage.mmce` = `off`).
 
 ## Next
 

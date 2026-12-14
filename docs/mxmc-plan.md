@@ -126,7 +126,8 @@ latency.
    - mxio checks the cards through mxmc, without a file.
    - Size and free space for the shell, in the device list.
    - Document both in mx-os.md and kernel.md.
-3. **sio2hub and the mx4sio_bd fork:**
+3. **sio2hub and the mx4sio_bd fork** (done in kernel version 68, with MMCE's `mmceman`;
+   kernel.md):
    - The SIO2 lock, so the kernel can load MX4SIO again (a setting already
      exists: `storage.mx4sio`), and MMCE.
    - Test with a pad, the card and MX4SIO together.

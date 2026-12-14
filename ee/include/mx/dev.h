@@ -21,6 +21,7 @@ enum {
   MX_DEV_MX4SIO = 3, /* an SD card through MX4SIO: mx4sio0: */
   MX_DEV_HDD = 4,    /* the internal HDD: ata0: */
   MX_DEV_HOST = 5,   /* the PC through the host link: host: */
+  MX_DEV_MMCE = 6,   /* the SD card of an MMCE (SD2PSX, MemCard PRO2, ...): mmce0: in slot 1, mmce1: in slot 2 */
 };
 enum {
   MX_DEV_FS_NONE = 0, /* not known, or not mounted */

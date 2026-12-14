@@ -3,7 +3,7 @@
 #
 #   make [OUT=<dir>]    <dir>/*.irx
 
-SUBDIRS = dev9/mxdev9 dev9/mxeth dev9/mxata tcpip/mxnet tcpip/mxfast tcpip/mxsock fs/mxio sio/mxmc sio/sio2hub usb/mxumass usb/mxpad sound/mxsnd vm/mxswap
+SUBDIRS = dev9/mxdev9 dev9/mxeth dev9/mxata tcpip/mxnet tcpip/mxfast tcpip/mxsock fs/mxio sio/mxmc sio/sio2hub sio/mx4sio_bd sio/mmceman usb/mxumass usb/mxpad sound/mxsnd vm/mxswap
 
 all: $(SUBDIRS)
 $(SUBDIRS):
