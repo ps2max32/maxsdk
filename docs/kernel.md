@@ -1560,7 +1560,7 @@ syscalls (0x8001_5360, `docs/bios.md`) at a stub that counts, by `v1 & 0xFF` (an
 number at 0x81-0xFF), the syscalls of the program the kernel started last (the current ASID its,
 EPC in its own code: not in the kernel's MiB, not the BIOS's in kseg0/kseg1), then goes on
 into the BIOS's dispatcher; the table is the BIOS's again whenever the interrupt table is
-(`kirq_off`). At the program's end the log has `BIOS syscalls: N, by number:` and the numbers
+(`kirq_off`). At the program's end the debug output has `BIOS syscalls: N, by number:` and the numbers
 with their counts (calls made through the kernel's services are the kernel's and not counted).
 After them, to the host, the calls that waited for the IOP while the program ran (any
 process's; since 2026-11-13): a line for each server and function, `IOP server <id> function
@@ -1568,7 +1568,11 @@ process's; since 2026-11-13): a line for each server and function, `IOP server <
 file server, `4d58494f` maxsdk's file module, `4d58534e` its sound module; the first 19
 pairs, the rest in one line with server 0). It tells a frame's calls from loading and
 swapping: a Quake 3 demo's waits were page transfers and sound loads, none of them a pad or
-sound call of each frame.
+sound call of each frame. These counts, the loader's lines (its core, KiB loaded) and the end's
+statistics (threads, address spaces, interrupts) go to the debug output and the kernel's log
+only, not to the screen's log (since 2026-12-15): there they pushed a program's own lines and
+errors out. The screen keeps the exit status, errors (red) and notifications (yellow; red only
+for an urgent one that is an error: `Swap file in use` is yellow).
 
 `libmxk` calls the kernel only (2026-11-11, plan step 2h-3b): built with `MX_KERNEL`, its
 thread, semaphore and interrupt handler calls (`ksys.c`) have no BIOS path, its start-up has no
