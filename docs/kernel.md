@@ -1853,6 +1853,19 @@ belongs to the program that ended last: the next return replaces it, and a reset
 A shell that crashes, also before its first line, is not started again until a reset: the
 kernel shows its text screen (not the shell crashing at each start).
 
+- The handlers are the kernel's, set at its boot (the VM's TLB handlers in front of the report);
+  a program's start (`exception_setup`) does not touch them. Until 2026-12-17 each start set them
+  to the report's and then the VM's again, with interrupts on. A TLB miss in between, of any
+  process, went to the report: most of all a process started beside, whose core and stack have no
+  TLB entries of their own. It crashed in its start, the VM's handlers stayed out, and the next
+  miss of the shell or the service was a crash too. On a SCPH-90006 about one shell start in eight
+  that started converters hung or ended this way (`tests/ps2/k111_excinit.c` hits the moment on
+  purpose).
+- A fault in the report itself ends the program too (`mx__crash_end`; a fault in that: the thread
+  sleeps for good). Before, it called the BIOS's `Exit`, which is not there: the call came back as
+  an exception, for ever, and nothing of that priority ran again. Such a pair is kept
+  (`mx__crash_seen`: the thread, the registers, the instruction as cached and as in memory) and
+  logged at the next program of the host, with a hang's report.
 - The report never reads VM: a page fault there might not end. Trace words in code in VM
   are not checked for a call before them, so one can be stale; `tools/symbolize.py` shows
   what they are.

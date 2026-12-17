@@ -178,7 +178,7 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   at priority 64: one of the kernel's own threads for a `libmxk` program of version 10, which
   uses the kernel's threads, semaphores and interrupt dispatch (`kernel.md`, Interrupts and
   threads); any other ELF (a standalone one on `libmx`, ps2sdk's, an older `libmxk`, a loader
-  such as ps2link) is refused: mxboot or a legacy loader starts those. End: back to the kernel, then the shell (`SHELL.CFG`'s, by default `mc0:/MXOS/MXSHELL.ELF`) if it started
+  such as ps2link) is refused: mxboot or a legacy loader starts those. End: back to the kernel, then the shell (`shell.path`, by default `MXSHELL/MXSHELL.ELF` in the system folder) if it started
   the program. A `libmxk` program (version 8 on) ends without a restart: the kernel removes its
   threads, semaphores and interrupt handlers, waits for its IOP calls, resets the units and
   empties the caches (`kernel.md`, The end of a program).

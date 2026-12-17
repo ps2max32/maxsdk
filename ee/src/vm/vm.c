@@ -1100,9 +1100,6 @@ void mx__vm_space_limit(struct vm_space *s, u32 bytes) {
     s->max_frames = (bytes + PAGE - 1) / PAGE;
 }
 
-/* A program's exception handlers were set (the kernel's mx_exception_init
-   for the next program, while another's VM runs): the VM's in front of them
-   again, which go on to them for what is not the VM's */
 /* The kernel put the BIOS's TLB back (tlb_restore, at a program's end)
    while another program's VM goes on: the VM's entries again (tlb_init) */
 static u32 tlb_flo, tlb_fhi;
@@ -1156,13 +1153,6 @@ void mx__vm_tlb_fix(void) {
       F.next_slot = (u32)first;
   }
   mx_irq_restore(was);
-}
-
-void mx__vm_handlers_again(void) {
-  if (!vm.active)
-    return;
-  for (int c = 1; c <= 3; c++)
-    bios_handler[c] = mx__set_handler(c, mx__vm_vector);
 }
 
 /* Pins to drop once their DMA has passed (mx_vm_unpin_after). */

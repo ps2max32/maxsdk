@@ -83,12 +83,34 @@ static int return_address(u32 addr) {
    programs (returns otherwise: mx_exit then). */
 void mx__crash_end(int status) __attribute__((weak));
 
+/* A kernel's (weak): each exception as it comes in, before the report reads
+   anything that may fault; nth: 0 the first, 1 a fault in its report. */
+void mx__crash_seen(const struct mx_crash *c, int nth) __attribute__((weak));
+
 void mx__exception_report(void) {
-  /* a fault in the report itself: no report of that */
   static int reporting;
-  if (reporting++)
-    mx_bios_exit(255);
   const struct mx_exception_state *s = &mx__exception_state;
+  int nth = reporting++;
+  if (nth < 2 && mx__crash_seen) {
+    struct mx_crash now = {.code = s->cause >> 2 & 31, .epc = s->epc, .badvaddr = s->badvaddr,
+                           .status = s->status, .cause = s->cause, .sp = (u32)s->gpr[29][0],
+                           .ra = (u32)s->gpr[31][0]};
+    mx__crash_seen(&now, nth);
+  }
+  /* a fault in the report itself: no report of that. In a kernel the program
+     ends here (there is no BIOS to exit to: its Exit came back here as an
+     exception, for ever, and nothing of the same priority ran again); a
+     fault in that too: this thread stops. */
+  if (nth) {
+    if (mx__crash_end) {
+      mx_ei();
+      if (nth == 1)
+        mx__crash_end(255);
+      for (;;)
+        mx_bios_sleep_thread();
+    }
+    mx_bios_exit(255);
+  }
   u32 code = s->cause >> 2 & 31;
   u32 sp = (u32)s->gpr[29][0];
   static struct mx_crash c;

@@ -419,7 +419,7 @@ Steps, each on the PS2 on its own:
     place); the kernel's `tlb_restore` at a program's end undid the VM's TLB (`mx__vm_tlb_again`
     after it); a core mapped while the VM is on lay in the VM's ring of TLB entries
     (`mx__vm_tlb_fix`); a child's `mx_exception_init` took the VM's handlers
-    (`mx__vm_handlers_again`).
+    (since 2026-12-17 a program's start does not set them: `kernel.md`, Crashes).
   - 3b: done for VM programs (one pool, one LRU over every space; a program's core pinned
     frames of it); the `mxos-core` programs keep their own run below the cores until 3d.
   - 3c done 2026-11-12 (PCSX2, `kernel.md`): `mc0:/MXOS/SWAP.CFG`, its size (64 MiB by
