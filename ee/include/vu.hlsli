@@ -12,12 +12,15 @@
 //  * a compute program has one structured buffer, its items: per item with
 //    SV_DispatchThreadID, or once per batch with its own loops over
 //    GetDimensions items;
+//  * or it has VU data memory itself and does its own buffers and GIF packets
+//    (VU_MEMORY, xtop, xgkick below);
 //  * a static variable that the program writes keeps its value from vertex
 //    to vertex (item to item) of a batch;
 //  * int and uint are 16 bits on the VU.
 //
 // Below: the VU's fixed-point conversions (FTOI4/12/15, ITOF4/12/15), rgba8
-// for the colour of GIF_RGBAQ, and clipping.
+// for the colour of GIF_RGBAQ, clipping, and the buffers of a program that
+// does its own.
 
 #ifndef VU_HLSLI
 #define VU_HLSLI
@@ -50,6 +53,13 @@ uint __fcand(uint mask);
 uint __fcand_tri();
 void clip(float3 v, float w) { __clip(v, w); }
 uint clipped(uint mask) { return __fcand(mask); }
+// clipped_all(mask) is 1 when every flag of mask is set: with the same plane
+// of the last three vertices (+x: 0x1041, -x: 0x2082, +y: 0x4104, ...), the
+// triangle is outside it. clip_flags() is the last two judgements, 12 bits.
+uint __fcor(uint mask);
+uint __fcget();
+uint clipped_all(uint mask) { return __fcor(mask); }
+uint clip_flags() { return __fcget(); }
 // 1 when the triangle of the strip that ends at this vertex has a clipped
 // vertex, for the ADC of XYZ2 (adc): clipped(0x3FFFF) in a strips program;
 // in an indexed one (built with -vu-indexed) the vertices are judged in the
@@ -60,6 +70,26 @@ uint clipped_triangle() { return __fcand_tri(); }
 // ends at this vertex) when adc is 1 (a clipped result). Only bit 15 of w is
 // read.
 int adc(uint adc) { return int(adc) + 0x7FFF; }
+
+// A compute program over VU data memory (VU_MEMORY, outside the namespace):
+// mem[i] is quadword i. The cbuffers are from quadword 0, the rest is the
+// program's: no item count, no loop over items. xtop() is the buffer that
+// the VIF filled (double buffering: BASE, OFFSET), xitop() ITOP, and xgkick
+// starts the GIF packet at a quadword (VU1; it waits for the packet before
+// it, whose memory must stay as it is until then). yield() ends this run of
+// the program; MSCNT goes on after it with the variables kept, but the
+// cbuffers are read once, at the start (MSCAL).
+uint __xtop();
+uint __xitop();
+void __xgkick(uint at);
+void __yield();
+uint xtop() { return __xtop(); }
+uint xitop() { return __xitop(); }
+void xgkick(uint at) { __xgkick(at); }
+void yield() { __yield(); }
 } // namespace vu
+
+// VU data memory, quadword by quadword: VU_MEMORY(mem); mem[vu::xtop()].xyz
+#define VU_MEMORY(name) RWStructuredBuffer<float4> name : register(u0, space1)
 
 #endif

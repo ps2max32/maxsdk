@@ -54,7 +54,7 @@ EXAMPLE_DIRS := $(patsubst %/,%,$(wildcard $(HERE)/examples/*/))
 VSM_DIRS     := $(HERE)/tests/ps2 $(HERE)/probe $(EXAMPLE_DIRS)
 HLSL_DIRS    := $(HERE)/tests/ps2 $(EXAMPLE_DIRS)
 HLSL_IX      := lvl0 lvl1 lvl2 mflat mlit mtex mscei mskin
-HLSL_VU0     := fbm floor nest
+HLSL_VU0     := fbm flags floor nest
 # tests, probes and examples are standalone ELFs unless listed below (MXOS programs)
 MX_TARGET ?= standalone
 include $(HERE)/mk/maxsdk.mk

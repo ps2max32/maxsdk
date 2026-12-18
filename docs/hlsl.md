@@ -48,7 +48,7 @@ Out lvl2(In v) { ... }
 | Fields the GIF does not read | w of GIF_ST, z and w of GIF_UV, x, y and z of GIF_FOG (PACKED mode, float outputs): undefined, nothing computes them |
 | GIF register of an output | the semantic `GIF_RGBAQ GIF_ST GIF_UV GIF_XYZ2 GIF_XYZF2 GIF_FOG GIF_XYZ3 GIF_XYZF3`; two outputs to one register: `GIF_XYZF2_A`, `GIF_XYZF2_B` |
 | Skip a vertex (ADC) | bit 15 of XYZ2/XYZF2.w: add 2048 before `vu::ftoi4` (`apps/procgen/lvl3.hlsl`), or `o.xyz2.w = vu::adc(c)` for a 0/1 `c` |
-| Clipping | `vu::clip(v, w)` judges `v` against ±\|w\| (CLIPw) and keeps the last four judgements; `vu::clipped(mask)` is 1 when a flag of `mask` is set (FCAND): `0x3FFFF` the triangle of a strip that ends at this vertex (`examples/vumax/vh_scei.hlsl`). Once per vertex: the flags go from vertex to vertex |
+| Clipping | `vu::clip(v, w)` judges `v` against ±\|w\| (CLIPw) and keeps the last four judgements; `vu::clipped(mask)` is 1 when a flag of `mask` is set (FCAND): `0x3FFFF` the triangle of a strip that ends at this vertex (`examples/vumax/vh_scei.hlsl`); `vu::clipped_all(mask)` is 1 when all flags of `mask` are set (FCOR): the triangle is outside a plane (`0x1041` for +x); `vu::clip_flags()` is the last two judgements (FCGET). Once per vertex: the flags go from vertex to vertex |
 | Colours for GIF_RGBAQ | `vu::rgba8(c)`: rounded by the magic number 1.5 · 2^23 (one FMAC add, which joins an add of a uniform before it and a clamp by a constant; \|c\| < 2^22, the GIF reads the low 8 bits); `int4(c)` truncates, by an FTOI0 of its own |
 | State from vertex to vertex (strips) | a `static` variable that the program writes; each batch starts with its initializer |
 | Fixed point | `vu::ftoi4/12/15`, `vu::itof4/12/15` (FTOI/ITOF); `int4(f)`, `float4(i)` are FTOI0/ITOF0 |
@@ -101,12 +101,65 @@ batch and loops itself: `x.GetDimensions(n, stride)` gives the item count (`apps
 `tests/ps2/nest.hlsl`). One structured buffer; an item is a whole number of quadwords. The layout
 is the one `mx_vuq_batch` uses: `MX_VU_KERNEL(NAME, vu, name_vu, name_vu_end)`.
 
+### Over VU memory
+
+A program that makes its own buffers or GIF packets (a tessellator, a clipper) has VU data memory
+itself instead of items:
+
+```hlsl
+#include "vu.hlsli"
+cbuffer Frame { float4x4 mvp; float4 tag; };   // VU_PATCH_MVP ..., from quadword 0
+VU_MEMORY(mem);                                // mem[i] is quadword i, a float4
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void patch() {
+    uint top = vu::xtop();                     // the buffer that the VIF filled
+    uint n = asuint(mem[top].x) & 0x3FF;       // read by ILW
+    uint pkt = top + 200;
+    mem[pkt] = tag;
+    for (uint i = 0; i != n; ++i) {
+        int4 o = vu::ftoi4(mul(mvp, mem[top + 1 + i]));
+        o.w = 0;
+        mem[pkt + 1 + i] = asfloat(o);
+    }
+    vu::xgkick(pkt);
+}
+```
+
+| Function | |
+|---|---|
+| `vu::xtop()`, `vu::xitop()` | TOP (VU1) and ITOP, quadwords |
+| `vu::xgkick(at)` | starts the GIF packet at `at` (VU1), after the one before it; its memory stays as it is until it is sent |
+| `vu::yield()` | ends this run; MSCNT goes on after it, with the variables kept |
+
+Memory is the program's: the header gives the place of the uniforms, `ENTRY` and `DATA_AT`, the first
+quadword after them. The uniforms are read once, at the start (MSCAL), not after a `yield`, and are not
+written through `mem`. There is no item count, so no `SV_DispatchThreadID` and no `GetDimensions`.
+
+Such a program is a mesh shader: it reads a patch or a meshlet from the buffer that the VIF filled,
+keeps what it computes per row or per patch in memory of its own, and writes and kicks its own strips
+(`examples/tess/tessh.hlsl`, a bicubic Bezier patch). A loop over points is software pipelined
+when the compiler sees that its loads and stores do not overlap: addresses that are constants,
+or a constant plus a multiple of the loop's counter and of values with a known range (the packet
+`128 + 72 * ((last + 1 + j) & 3)`) are compared; an address that swaps between two variables is
+not. Values that a loop over points reads again and again belong in memory, not in registers: the
+31 VF registers also hold the overlapping iterations. The VI registers are few too: a loop that
+writes to two places at a distance that is not a constant needs a register for each, and may then
+not be pipelined; give each distance its own copy of the loop (a function called with constant
+offsets, as `points` in `tessh.hlsl`), so that one register addresses both. GIF packets are written
+in place, as the points are computed, not copied: a strip packet is one GIF tag and the vertices,
+and a point of a row belongs to two strips (`tessh.hlsl` keeps four packets in turn: the one being
+sent, this row's and the next row's).
+
 ## What to know
 
 | Topic | Rule |
 |---|---|
 | Integers | `int`/`uint` are 16 bits (VI registers); a 32-bit value in memory is its low half, a stored one is sign-extended |
 | Floats | the VU's: no NaN, infinity or denormals; `a > b` is `(a - b) * 2^127` clamped to 0..1, so values closer than 2^-126 compare equal |
+| Float branches | `if (a < b)` is one subtraction and a test of its flags (FSAND) 4 cycles later, so a branch takes about 7 words; a loop with a branch in it is not pipelined. A select (`?:`) is a few FMAC operations and keeps the loop pipelined |
+| Integers in a `float4` | `asfloat(int4)` keeps all 32 bits through a swizzle, a field assignment, `?:` and a store in the same block. A `float4` read from memory, or that comes out of an `if`, is taken for floats: a swizzle or `?:` of it makes small integers 0 (the VU has no denormals). Copy it whole; a field stored as it is (`mem[a].x = v.y`) is moved exactly (MR32). A select of integers that do not come from a conversion (`vu::ftoi4`) is a branch |
 | Math | `sin cos tan exp exp2 log log2 pow atan atan2 asin acos floor ceil round trunc frac` are FMAC sequences (error ~1e-6, floor exact); `sqrt`, `rsqrt`, `rcp` and `/` use DIV/SQRT (Q) |
 | Reassociation | HLSL lets the compiler reassociate float math; `mul()` keeps the order of the columns. Code that needs the exact order, like a hash of a fraction, says `#pragma clang fp reassociate(off)`, for a file (`apps/procgen/fbm.hlsl`) or a `{ }` block (`apps/procgen/dust.hlsl`, `apps/procgen/water.hlsl`) |
 | Constant tables | indexed by constants only (`static const` arrays at run-time indices are not supported) |
@@ -125,5 +178,7 @@ is the one `mx_vuq_batch` uses: `MX_VU_KERNEL(NAME, vu, name_vu, name_vu_end)`.
 | `apps/procgen/dust.hlsl` | VU0 | dust motes | `tests/ps2/dust.c` |
 | `apps/model/mflat.hlsl`, `mlit.hlsl`, `mtex.hlsl`, `mskin.hlsl` | VU1, also indexed | the model demo: colour; one light; texture (mskin, skinning with 4 joints of a 24-joint palette: only a test, the demo skins on the EE) | `tests/ps2/ishader.c` (indexed = strips bit for bit, every batch size; mskin against the EE), `apps/model/model.c` (the same picture both ways) |
 | `lvl0..2` indexed | VU1 | | `tests/ps2/ishader.c` |
-| `tests/ps2/floor.hlsl`, `nest.hlsl` | VU0 | floor, nested run-time loops | `tests/ps2/floor.c`, `tests/ps2/loops.c` |
+| `tests/ps2/vumem.hlsl` | VU1 | GIF packets made in a double buffer (`VU_MEMORY`) | `tests/ps2/vumem.c` |
+| `examples/tess/tessh.hlsl` | VU1 | `tess.vsm` as a mesh shader: a Bezier patch into lit strips (`tess h`) | `tests/ps2/tessh.c` (against `tess.vsm`, every level) |
+| `tests/ps2/floor.hlsl`, `nest.hlsl`, `flags.hlsl` | VU0 | floor, nested run-time loops, float branches and integer vectors | `tests/ps2/floor.c`, `tests/ps2/loops.c`, `tests/ps2/flags.c` |
 | `examples/vumax/vh_*.hlsl` | VU1 | the twins of vumax's hand kernels: flat, Gouraud, textured, one light, SCEI (three lights, clipping) | `examples/vumax/vumax.c` part 1 (every batch size, against the EE) |

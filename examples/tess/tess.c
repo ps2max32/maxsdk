@@ -24,7 +24,9 @@
    Arguments: s<n> end after n seconds (0: run until start), l<n> a fixed
    level, m<n> a fixed mode, t both fields as host:tess.tga (1920 x 1080) at
    the end, p 576p without beam racing (640 x 576, two buffers) for the frame
-   rate, v with vsync there. */
+   rate, v with vsync there, h tessh.hlsl (the same program in HLSL, as a
+   mesh shader) instead of tess.vsm, f<n> the picture at n tenths of a second
+   (no motion). */
 
 #include <mx/display.h>
 #include <mx/draw.h>
@@ -36,12 +38,14 @@
 #include <mx/video.h>
 
 #include "teapot.h"
+#include "tessh.h"
 
 static u32 W = 1920, H = 540; /* the framebuffer: 1080i's, or 576p's (lowres) */
 #define MAX_N 16
 #define PATCHES 32
 
 extern const u8 tess_vu[], tess_vu_end[];
+extern const u8 tessh_vu[], tessh_vu_end[];
 
 static float sinf_(float a) {
   const float pi = 3.14159265f, tpi = 6.28318531f;
@@ -60,6 +64,11 @@ static float cosf_(float a) { return sinf_(a + 1.57079633f); }
 #define BUF_BASE 64
 #define BUF_OFFSET 24
 #define PATCH_QW 17
+/* tessh.hlsl has tess.vsm's layout */
+_Static_assert(VU_TESSH_M == 1 && VU_TESSH_LIGHT == 5 && VU_TESSH_LEVEL == 8 &&
+                   VU_TESSH_HALF_ == 9 && VU_TESSH_B == 12 && VU_TESSH_E == 29 &&
+                   VU_TESSH_D == 46 && VU_TESSH_DATA_AT == HDR_QW,
+               "tessh.hlsl's uniforms");
 
 union qw {
   float f[4];
@@ -247,7 +256,7 @@ static u32 arg(const char *p) {
 
 int main(int argc, char **argv) {
   u32 secs = 0, level = 0;
-  int mode = MODE_SMOOTH, auto_mode = 1, tga = 0, vsync = 0;
+  int mode = MODE_SMOOTH, auto_mode = 1, tga = 0, vsync = 0, hlsl = 0, still = -1;
   for (int a = 1; a < argc; a++) {
     if (argv[a][0] == 's')
       secs = arg(argv[a] + 1);
@@ -261,6 +270,10 @@ int main(int argc, char **argv) {
       lowres = 1;
     if (argv[a][0] == 'v')
       vsync = 1;
+    if (argv[a][0] == 'h')
+      hlsl = 1;
+    if (argv[a][0] == 'f')
+      still = (int)arg(argv[a] + 1);
   }
   level = level > MAX_N ? MAX_N : level;
   make_teapot();
@@ -303,7 +316,7 @@ int main(int argc, char **argv) {
       break;
     if (auto_mode && now - vmode >= 7 * mx_gs.hz)
       mode = (mode + 1) % MODES, vmode = now;
-    float t = (float)(now - v0) / (float)mx_gs.hz;
+    float t = still >= 0 ? (float)still / 10.0f : (float)(now - v0) / (float)mx_gs.hz;
     /* the level: up from 1 to 16 and down again, 15 seconds each way */
     u32 n = level;
     if (!n) {
@@ -396,7 +409,10 @@ int main(int argc, char **argv) {
     c = mx_frame_reserve(2);
     c = mx_e_cnt(c, 0, mx_vif_flush(), mx_vif_nop());
     mx_frame_commit(mx_e_cnt(c, 0, mx_vif_base(BUF_BASE), mx_vif_offset(BUF_OFFSET)));
-    mx_frame_mpg(tess_vu, (u32)(tess_vu_end - tess_vu), 0);
+    if (hlsl)
+      mx_frame_mpg(tessh_vu, (u32)(tessh_vu_end - tessh_vu), 0);
+    else
+      mx_frame_mpg(tess_vu, (u32)(tess_vu_end - tess_vu), 0);
     c = mx_frame_reserve(1);
     mx_frame_commit(mx_e_cnt(c, 0, mx_vif_flushe(), mx_vif_stcycl(1, 1)));
     static union qw hdr[HDR_QW] MX_ALIGNED(16);
@@ -426,7 +442,7 @@ int main(int argc, char **argv) {
           q = (union qw){.f = {patch[p][j][0], patch[p][j][1], patch[p][j][2], 1}};
           c = mx_e_qw(c, q.d[0], q.d[1]);
         }
-        mx_frame_commit(mx_e_cnt(c, 0, 0, mx_vif_mscal(0)));
+        mx_frame_commit(mx_e_cnt(c, 0, 0, mx_vif_mscal(hlsl ? VU_TESSH_ENTRY : 0)));
       }
       ztest(0);
     }
@@ -434,7 +450,8 @@ int main(int argc, char **argv) {
       mx_hires_strip(-1);
     tris = PATCHES * 2 * n * n;
 
-    char s[96], *e = mx_hud_cat(s, "TESSELLATION ON VU1  LEVEL ");
+    char s[96], *e = mx_hud_cat(s, hlsl ? "TESSELLATION ON VU1 (HLSL)  LEVEL "
+                                        : "TESSELLATION ON VU1  LEVEL ");
     e = mx_hud_u(e, n);
     e = mx_hud_cat(e, "  ");
     mx_hud_cat(e, mode_names[mode]);
