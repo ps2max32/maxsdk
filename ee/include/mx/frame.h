@@ -201,6 +201,11 @@ struct mx_shader {
   /* indexed programs (max_i != 0): MX_VU_ISHADER */
   u32 max_i;    /* indices per batch */
   u32 idx_at;   /* the indices in a buffer */
+  /* the constant tables (static const arrays read at run-time indices):
+     const_qw quadwords from consts at const_at, written by
+     mx_shader_e_consts (mx_frame_shader_setup); 0: none */
+  const u32 *consts;
+  u32 const_at, const_qw;
 };
 
 /* From the layout header of vertex program NAME (llc's section .vu.header)
@@ -224,7 +229,10 @@ struct mx_shader {
                       .in = VU_##NAME##_INPUTS,                                                    \
                       .row = VU_##NAME##_ROW,                                                      \
                       .in_at = VU_##NAME##_IN_AT,                                                  \
-                      .out_at = VU_##NAME##_OUT_AT})
+                      .out_at = VU_##NAME##_OUT_AT,                                                \
+                      .consts = VU_##NAME##_CONST,                                                 \
+                      .const_at = VU_##NAME##_CONST_AT,                                            \
+                      .const_qw = VU_##NAME##_CONST_QW})
 
 /* An indexed vertex program (built with opt -vu-indexed=N: the HLSL_IX list
    of the Makefile, docs/hlsl.md). */
@@ -249,7 +257,10 @@ struct mx_shader {
                       .in_at = VU_##NAME##_IN_AT,                                                  \
                       .out_at = VU_##NAME##_OUT_AT,                                                \
                       .max_i = VU_##NAME##_MAX_I,                                                  \
-                      .idx_at = VU_##NAME##_IDX_AT})
+                      .idx_at = VU_##NAME##_IDX_AT,                                                \
+                      .consts = VU_##NAME##_CONST,                                                 \
+                      .const_at = VU_##NAME##_CONST_AT,                                            \
+                      .const_qw = VU_##NAME##_CONST_QW})
 
 /* The VU address of context k (0 .. s->nctx - 1). */
 MX_INLINE u32 mx_shader_ctx(const struct mx_shader *s, u32 k) { return s->ctx_at + k * s->ctx_qw; }
@@ -281,6 +292,15 @@ MX_INLINE u32 mx_shader_batch_qw(const struct mx_shader *s) {
    context) use it. With s->nctx == 1 it waits (FLUSHE) until the batches
    before it have ended. Returns the cursor. */
 u64 *mx_shader_e_context(u64 *c, const struct mx_shader *s, u32 ctx, u32 prim, const void *uni);
+/* Quadwords of VIF packets that mx_shader_e_consts writes. */
+MX_INLINE u32 mx_shader_consts_qw(const struct mx_shader *s) {
+  return s->const_qw + (s->const_qw + 255) / 256;
+}
+/* The program's constant tables into VU1 data memory (copied into the
+   stream; nothing without tables). Once after the program is loaded and
+   before its first batch, while VU1 does not run: mx_frame_shader_setup
+   does it. Returns the cursor. */
+u64 *mx_shader_e_consts(u64 *c, const struct mx_shader *s);
 /* One batch of n <= s->max_n vertices: the counts into the next VU1 buffer
    (UNPACK with FLG), then each input from streams[i] (vertex 0 of the
    batch, quadword aligned; n rounded up to s->align vertices are read), then

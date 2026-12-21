@@ -29,6 +29,19 @@ u64 *mx_shader_e_context(u64 *c, const struct mx_shader *s, u32 ctx, u32 prim, c
   return mx_e_cnt(c, 0, 0, mx_vif_itop(ctx));
 }
 
+u64 *mx_shader_e_consts(u64 *c, const struct mx_shader *s) {
+  for (u32 at = 0; at < s->const_qw; at += 256) {
+    u32 m = s->const_qw - at < 256 ? s->const_qw - at : 256;
+    c = mx_e_cnt(c, m, mx_vif_stcycl(1, 1),
+                 mx_vif_unpack(MX_UNPACK_V4_32, s->const_at + at, m, 0));
+    for (u32 i = 0; i < m; i++) {
+      const u32 *q = s->consts + 4 * (at + i);
+      c = mx_e_w4(c, q[0], q[1], q[2], q[3]);
+    }
+  }
+  return c;
+}
+
 u64 *mx_shader_e_batch(u64 *c, const struct mx_shader *s, const void *const *streams, u32 n,
                        int first) {
   u32 m = (n + s->align - 1) / s->align * s->align;

@@ -715,6 +715,9 @@ void mx_frame_shader_setup(const struct mx_shader *s) {
   c = mx_e_vif4(c, mx_vif_offset(s->buf_qw), mx_vif_stcycl(1, 1), 0, 0);
   mx_frame_commit(c);
   mx_frame_mpg(s->code, s->code_bytes, s->entry);
+  /* its tables: data memory may hold another program's buffers */
+  if (s->const_qw)
+    mx_frame_commit(mx_shader_e_consts(mx_frame_reserve(mx_shader_consts_qw(s)), s));
 }
 
 /* The context of the last draw: 0 or 1 (by turns, with two). */
