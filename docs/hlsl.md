@@ -63,6 +63,38 @@ its inputs; the program copies the context's GIF tag in front of its outputs wit
 vertex count. `opt -vu-contexts=1` (make `VU_OPT_FLAGS=-vu-contexts=1`) keeps one context, which
 a FLUSHE protects: more room for the buffers, but each draw waits for the one before.
 
+### Standard outputs
+
+A vertex shader as for a GPU, with `SV_Position` instead of GIF registers:
+
+```hlsl
+cbuffer Uniforms { float4x4 mvp; };
+struct In  { float3 pos : POSITION;    float4 col : COLOR0; float2 uv : TEXCOORD0; };
+struct Out { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; };
+
+[shader("vertex")]
+Out stdvs(In v) {
+    Out o;
+    o.pos = mul(mvp, float4(v.pos, 1));
+    o.col = v.col;
+    o.uv = v.uv;
+    return o;
+}
+```
+
+The compiler adds what a GPU does after the shader: the division by w, the viewport and the GIF
+formats (`tests/ps2/stdvs.hlsl`, 12 cycles a vertex).
+
+| Output | |
+|---|---|
+| `SV_Position` | a `float4` in clip space, as in Direct3D: x and y from -w to w (y up), z from 0 to w. It becomes XYZ2, the last register |
+| `COLOR0` | `float3` (alpha 1.0) or `float4`, clamped and truncated to 8 bits (n / 255 gives n), becomes RGBAQ. 1.0 is 128 with a `TEXCOORD0` (the GS's MODULATE: the texture as it is) and 255 without; alpha 1.0 is always 128. Without a `COLOR0`: white with a texture, no RGBAQ without one |
+| `TEXCOORD0` | `float2`: becomes ST with Q, perspective correct |
+| Others | an error: the GS has one colour and one texture. `GIF_` registers do not go with `SV_Position` |
+| The viewport | two uniforms after the program's own, `VU_<NAME>_VIEWPORT_SCALE` and `_VIEWPORT_MOVE`: `mx_shader_viewport(&uni[VU_STDVS_VIEWPORT_SCALE], 0, 0, 640, 224, z_near, z_far)`. When the position is a matrix times a vector (or any sum of uniform vectors times scalars), the program puts the viewport into the matrix once per draw; otherwise it costs two FMAC operations a vertex |
+| Clipping | **none**: draw only what is in front of the near plane and inside the guard band (GS coordinates 0 to 4096) |
+| Inputs | as above: the type's 32-bit format, or a format suffix |
+
 ## Indexed vertex programs (VU1)
 
 The same vertex shader, built with `opt -vu-indexed=N` (the Makefile's `HLSL_IX` list makes
@@ -181,6 +213,7 @@ sent, this row's and the next row's).
 | `lvl0..2` indexed | VU1 | | `tests/ps2/ishader.c` |
 | `tests/ps2/vumem.hlsl` | VU1 | GIF packets made in a double buffer (`VU_MEMORY`) | `tests/ps2/vumem.c` |
 | `tests/ps2/ktab.hlsl` | VU1 | a keyframe model: two frames lerped, the normals from a `static const` table at run-time indices | `tests/ps2/ktab.c` (against the EE, batches of every size) |
+| `tests/ps2/stdvs.hlsl`, `stdpos.hlsl` | VU1 | standard outputs (`SV_Position`): the viewport in the matrix, and per vertex | `tests/ps2/stdvs.c` (against the EE, and pixels) |
 | `examples/tess/tessh.hlsl` | VU1 | `tess.vsm` as a mesh shader: a Bezier patch into lit strips (`tess h`) | `tests/ps2/tessh.c` (against `tess.vsm`, every level) |
 | `tests/ps2/floor.hlsl`, `nest.hlsl`, `flags.hlsl` | VU0 | floor, nested run-time loops, float branches and integer vectors | `tests/ps2/floor.c`, `tests/ps2/loops.c`, `tests/ps2/flags.c` |
 | `examples/vumax/vh_*.hlsl` | VU1 | the twins of vumax's hand kernels: flat, Gouraud, textured, one light, SCEI (three lights, clipping) | `examples/vumax/vumax.c` part 1 (every batch size, against the EE) |

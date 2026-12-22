@@ -262,6 +262,20 @@ struct mx_shader {
                       .const_at = VU_##NAME##_CONST_AT,                                            \
                       .const_qw = VU_##NAME##_CONST_QW})
 
+/* The viewport of a program with SV_Position (docs/hlsl.md, "Standard
+   outputs"), as in Direct3D: -1 .. 1 of x / w and y / w (y up) to the
+   rectangle x, y, w, h of the picture in pixels, 0 .. 1 of z / w to the Z
+   values z_near .. z_far. v: the program's uniforms VU_<NAME>_VIEWPORT_SCALE
+   and, after it, _VIEWPORT_MOVE. A GS pixel's centre is at whole coordinates,
+   a viewport's at the halves. After mx_gs_init. */
+MX_INLINE void mx_shader_viewport(float (*v)[4], float x, float y, float w, float h, float z_near,
+                                  float z_far) {
+  v[0][0] = w * 0.5f, v[0][1] = h * -0.5f, v[0][2] = (z_far - z_near) * 0.0625f, v[0][3] = 1.0f;
+  v[1][0] = (float)mx_gs_px(0) * 0.0625f + x + w * 0.5f - 0.5f;
+  v[1][1] = (float)mx_gs_py(0) * 0.0625f + y + h * 0.5f - 0.5f;
+  v[1][2] = z_near * 0.0625f, v[1][3] = 0.0f;
+}
+
 /* The VU address of context k (0 .. s->nctx - 1). */
 MX_INLINE u32 mx_shader_ctx(const struct mx_shader *s, u32 k) { return s->ctx_at + k * s->ctx_qw; }
 /* Quadwords of VIF packets that mx_shader_e_context and mx_shader_e_batch

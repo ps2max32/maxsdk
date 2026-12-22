@@ -9,6 +9,9 @@
 //    without one, the 32-bit format of the type (float3: V3_32);
 //  * vertex outputs are GIF registers, in the order of the struct:
 //      GIF_RGBAQ GIF_ST GIF_UV GIF_XYZ2 GIF_XYZF2 GIF_FOG GIF_XYZ3 GIF_XYZF3;
+//    or the standard ones, SV_Position with COLOR0 and TEXCOORD0: the
+//    compiler adds the division by w, the viewport and the GIF formats
+//    (docs/hlsl.md, "Standard outputs");
 //  * a compute program has one structured buffer, its items: per item with
 //    SV_DispatchThreadID, or once per batch with its own loops over
 //    GetDimensions items;
