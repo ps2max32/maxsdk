@@ -206,6 +206,10 @@ struct mx_shader {
      mx_shader_e_consts (mx_frame_shader_setup); 0: none */
   const u32 *consts;
   u32 const_at, const_qw;
+  /* a program with a variant that clips (MX_VU_CLIP_SHADER, the Makefile's
+     HLSL_CLIP list): where its entry is in the code, 0: none. entry_in: where
+     entry is in the code (the code is loaded at entry - entry_in) */
+  u32 clip_entry, entry_in;
 };
 
 /* From the layout header of vertex program NAME (llc's section .vu.header)
@@ -233,6 +237,26 @@ struct mx_shader {
                       .consts = VU_##NAME##_CONST,                                                 \
                       .const_at = VU_##NAME##_CONST_AT,                                            \
                       .const_qw = VU_##NAME##_CONST_QW})
+
+/* The same of a program built with the clipper (HLSL_CLIP): ENTRY does not
+   clip, mx_shader_clip gives the variant that does. */
+#define MX_VU_CLIP_SHADER(NAME, code_, code_end_)                                                  \
+  mx__shader_with_clip(MX_VU_SHADER(NAME, code_, code_end_), VU_##NAME##_CLIP_ENTRY)
+MX_INLINE struct mx_shader mx__shader_with_clip(struct mx_shader s, u32 clip_entry) {
+  s.clip_entry = clip_entry;
+  return s;
+}
+/* The variant of s that clips: triangles across the near or far plane or the
+   edge of the guard band are cut, those outside are not drawn. For what
+   crosses these only: it costs a few cycles a vertex more. TRISTRIP and
+   TRIANGLE only. The code and the memory layout are those of s, so a draw
+   of one may follow a draw of the other after one mx_frame_shader_setup. */
+MX_INLINE struct mx_shader mx_shader_clip(const struct mx_shader *s) {
+  struct mx_shader c = *s;
+  c.entry = s->entry - s->entry_in + s->clip_entry;
+  c.entry_in = s->clip_entry;
+  return c;
+}
 
 /* An indexed vertex program (built with opt -vu-indexed=N: the HLSL_IX list
    of the Makefile, docs/hlsl.md). */
@@ -265,7 +289,8 @@ struct mx_shader {
 /* The viewport of a program with SV_Position (docs/hlsl.md, "Standard
    outputs"), as in Direct3D: -1 .. 1 of x / w and y / w (y up) to the
    rectangle x, y, w, h of the picture in pixels, 0 .. 1 of z / w to the Z
-   values z_near .. z_far. v: the program's uniforms VU_<NAME>_VIEWPORT_SCALE
+   values z_near .. z_far (the lower one a little above 0: a Z that rounds to
+   below 0 is the nearest for the GS). v: the program's uniforms VU_<NAME>_VIEWPORT_SCALE
    and, after it, _VIEWPORT_MOVE. A GS pixel's centre is at whole coordinates,
    a viewport's at the halves. After mx_gs_init. */
 MX_INLINE void mx_shader_viewport(float (*v)[4], float x, float y, float w, float h, float z_near,

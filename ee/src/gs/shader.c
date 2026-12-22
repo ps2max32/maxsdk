@@ -15,6 +15,12 @@ u64 *mx_shader_e_context(u64 *c, const struct mx_shader *s, u32 ctx, u32 prim, c
   const u64 *u = uni;
   for (u32 i = 0; i < s->uni_qw; i++)
     c = mx_e_qw(c, u[2 * i], u[2 * i + 1]);
+  /* a program with a clipper: the GIF tag of one triangle, as prim (its
+     type: 3, a list) */
+  if (s->clip_entry)
+    c = mx_e_qw(c, mx_giftag(3, 1, (s32)((prim & ~7u) | MX_GS_PRIM_TRIANGLE), MX_GIF_FLG_PACKED,
+                             s->nreg),
+                s->regs);
   /* the 1.0 that masked UNPACKs write (mx_shader_in.mask) */
   if (mx_shader_masks(s)) {
     c = mx_e_cnt(c, 1, 0, mx_vif_stcol());

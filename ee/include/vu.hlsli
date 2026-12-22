@@ -90,6 +90,139 @@ uint xtop() { return __xtop(); }
 uint xitop() { return __xitop(); }
 void xgkick(uint at) { __xgkick(at); }
 void yield() { __yield(); }
+
+#ifdef VU_CLIP
+// The clipper of a vertex program with standard outputs (SV_Position), built
+// with VU_CLIP (the Makefile's HLSL_CLIP list): the compiler adds a variant
+// of the program that leaves out each triangle with a vertex outside the
+// guard band or the depth range (ADC), and calls __clip_batch after a batch
+// in which it left one out. It cuts those triangles, from what the program
+// has written, and sends what is left of them as triangles of their own.
+//
+// n vertices: at out_ their GIF registers, nreg each (regs: 1 ST, 2 RGBAQ,
+// then XYZ2), at pos their positions after the viewport and before the
+// division by w, item quadwords apart. ctx: the draw's GIF tag, tag: that of
+// one triangle, view: the viewport's scale and move, work: memory for the
+// clipper (44 quadwords), none: for an empty GIF tag.
+float4 __lq(uint at);
+void __sq(float4 v, uint at);
+float __max3(float3 v) { return max(max(v.x, v.y), v.z); }
+float __min3(float3 v) { return min(min(v.x, v.y), v.z); }
+
+void __clip_batch(uint n, uint out_, uint nreg, uint pos, uint item, uint regs, uint ctx, uint tag,
+                  uint view, uint work, uint none) {
+    const uint PL = work, CO = work + 6, WA = work + 15, WB = work + 24, PKT = work + 33, SAVE = work + 43;
+    __sq(asfloat(int4(0x8000, 0, 0, 0)), none);
+    // The clip volume, as the loop of the program judges it.
+    float4 vs = __lq(view), vm = __lq(view + 1);
+    float rz = 2.0 / vs.z;
+    float3 cs = float3(1.0 / 2044.0, 1.0 / 2044.0, rz);
+    float3 cn = float3(-2048.0 / 2044.0, -2048.0 / 2044.0, -1.0 - vm.z * rz);
+    // PRIM's lowest bit: a list (3) or a strip (4) of triangles.
+    uint step = (asuint(__lq(ctx).y) & 0x8000) != 0 ? 3 : 1;
+    uint o = out_ + 2 * nreg, p = pos + 2 * item;
+    for (uint i = 2; i < n; i += step, o += step * nreg, p += step * item) {
+        if ((asuint(__lq(o + nreg - 1).w) & 0x8000) == 0)
+            continue;
+        float4 pa = __lq(p - 2 * item), pb = __lq(p - item), pc = __lq(p);
+        float3 a = pa.xyz * cs + cn * pa.w, b = pb.xyz * cs + cn * pb.w;
+        float3 c = pc.xyz * cs + cn * pc.w;
+        float3 w = float3(pa.w, pb.w, pc.w);
+        float3 x = float3(a.x, b.x, c.x), y = float3(a.y, b.y, c.y), z = float3(a.z, b.z, c.z);
+        // Outside one plane: nothing is left.
+        if (__max3(w - x) < 0 || __max3(w + x) < 0 || __max3(w - y) < 0 || __max3(w + y) < 0 ||
+            __max3(w - z) < 0 || __max3(w + z) < 0)
+            continue;
+        __sq(float4(w + z, 0), PL);
+        __sq(float4(w - z, 0), PL + 1);
+        __sq(float4(w - x, 0), PL + 2);
+        __sq(float4(w + x, 0), PL + 3);
+        __sq(float4(w - y, 0), PL + 4);
+        __sq(float4(w + y, 0), PL + 5);
+        __sq(pa, CO);
+        __sq(pb, CO + 1);
+        __sq(pc, CO + 2);
+        if (regs & 1) {
+            __sq(__lq(o - 2 * nreg) * pa.w, CO + 3);
+            __sq(__lq(o - nreg) * pb.w, CO + 4);
+            __sq(__lq(o) * pc.w, CO + 5);
+        }
+        if (regs & 2) {
+            // the colours as rgba8 made them
+            uint k = o + (regs & 1);
+            __sq(__lq(k - 2 * nreg) - 12582912.0, CO + 6);
+            __sq(__lq(k - nreg) - 12582912.0, CO + 7);
+            __sq(__lq(k) - 12582912.0, CO + 8);
+        }
+        // The loop's counters, while the triangle is cut: the VI registers
+        // are needed there.
+        __sq(asfloat(uint4(i, o, p, step)), SAVE);
+        // Sutherland-Hodgman in the triangle's own coordinates: a vertex is
+        // three weights, a plane the three corners' distances.
+        __sq(float4(1, 0, 0, 0), WA);
+        __sq(float4(0, 1, 0, 0), WA + 1);
+        __sq(float4(0, 0, 1, 0), WA + 2);
+        uint src = WA, dst = WB, m = 3;
+        for (uint pl = PL; pl != PL + 6; ++pl) {
+            float3 e = __lq(pl).xyz;
+            if (__min3(e) >= 0)
+                continue;
+            float3 last = __lq(src + m - 1).xyz;
+            float ld = dot(last, e);
+            uint t = 0;
+            for (uint j = 0; j != m; ++j) {
+                float3 cur = __lq(src + j).xyz;
+                float cd = dot(cur, e);
+                // An edge is cut from its inside vertex: two triangles cut
+                // the edge that they share at the same point.
+                if (ld >= 0) {
+                    if (cd < 0) {
+                        __sq(float4(last + (cur - last) * (ld / (ld - cd)), 0), dst + t);
+                        ++t;
+                    }
+                } else if (cd >= 0) {
+                    __sq(float4(cur + (last - cur) * (cd / (cd - ld)), 0), dst + t);
+                    ++t;
+                }
+                if (cd >= 0) {
+                    __sq(float4(cur, 0), dst + t);
+                    ++t;
+                }
+                last = cur;
+                ld = cd;
+            }
+            m = t;
+            t = src;
+            src = dst;
+            dst = t;
+            if (m < 3)
+                break;
+        }
+        for (uint f = 1; f + 1 < m; ++f) {
+            __xgkick(none); // the packet before has left: this one goes there
+            __sq(__lq(tag), PKT);
+            uint to = PKT + 1;
+            for (uint v = 0; v != 3; ++v, to += nreg) {
+                float3 k = __lq(v == 0 ? src : src + f + v - 1).xyz;
+                float4 q = __lq(CO) * k.x + __lq(CO + 1) * k.y + __lq(CO + 2) * k.z;
+                float rw = rcp(q.w);
+                if (regs & 1)
+                    __sq((__lq(CO + 3) * k.x + __lq(CO + 4) * k.y + __lq(CO + 5) * k.z) * rw, to);
+                if (regs & 2)
+                    __sq(asfloat(rgba8(__lq(CO + 6) * k.x + __lq(CO + 7) * k.y +
+                                       __lq(CO + 8) * k.z + 0.5)), to + (regs & 1));
+                // a Z rounded below 0 would be the nearest one
+                __sq(asfloat(ftoi4(max(q * rw, (float4)0))), to + nreg - 1);
+            }
+            __xgkick(PKT);
+        }
+        i = asuint(__lq(SAVE).x);
+        o = asuint(__lq(SAVE).y);
+        p = asuint(__lq(SAVE).z);
+        step = asuint(__lq(SAVE).w);
+    }
+}
+#endif
 } // namespace vu
 
 // VU data memory, quadword by quadword: VU_MEMORY(mem); mem[vu::xtop()].xyz

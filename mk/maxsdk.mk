@@ -7,6 +7,7 @@
 #   HLSL_DIRS    directories of its HLSL programs (*.hlsl)
 #   HLSL_IX      programs also built indexed, HLSL_VU0 programs for VU0,
 #                IX_N (or IX_N_<name>) vertices per indexed batch,
+#                HLSL_CLIP programs with a variant that clips,
 #                VU_OPT_FLAGS for opt (e.g. -vu-contexts=1)
 # Optional: PS2MAX, LLVM, MAXSDK_OUT (where libmx.a and crt0 are built),
 # MX_TARGET (mxos or standalone, below).
@@ -152,6 +153,9 @@ $(OUT)/vu/%.o: $(OUT)/vu/%.bin
 # the same <name>.hlsl as program <name>_ix: IX_N vertices per batch (or
 # IX_N_<name>), the header's macros VU_IX_<NAME>_..., MX_VU_SHADER(IX_<NAME>,
 # <name>_ix_vu, <name>_ix_vu_end).
+#
+# HLSL_CLIP: vertex programs with standard outputs (SV_Position) that also get
+# a variant that clips, in the same code: MX_VU_CLIP_SHADER, mx_shader_clip.
 
 VU_OPT_FLAGS ?=
 IX_N         ?= 32
@@ -165,6 +169,7 @@ VU_CPU        = $(if $(filter $*,$(HLSL_VU0)),vu0,vu1)
 $(OUT)/hlsl/%.spv.ll: %.hlsl $(MAXSDK)/ee/include/vu.hlsli $(LLVM)/clang
 	@mkdir -p $(dir $@)
 	$(LLVM)/clang -cc1 -triple spirv-unknown-vulkan1.3-library -x hlsl -emit-llvm -O2 \
+	  $(if $(filter $*,$(HLSL_CLIP)),-DVU_CLIP -include $(MAXSDK)/ee/include/vu.hlsli) \
 	  -finclude-default-header -I$(MAXSDK)/ee/include -Wno-deprecated-builtins $< -o $@
 
 $(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt

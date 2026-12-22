@@ -92,8 +92,31 @@ formats (`tests/ps2/stdvs.hlsl`, 12 cycles a vertex).
 | `TEXCOORD0` | `float2`: becomes ST with Q, perspective correct |
 | Others | an error: the GS has one colour and one texture. `GIF_` registers do not go with `SV_Position` |
 | The viewport | two uniforms after the program's own, `VU_<NAME>_VIEWPORT_SCALE` and `_VIEWPORT_MOVE`: `mx_shader_viewport(&uni[VU_STDVS_VIEWPORT_SCALE], 0, 0, 640, 224, z_near, z_far)`. When the position is a matrix times a vector (or any sum of uniform vectors times scalars), the program puts the viewport into the matrix once per draw; otherwise it costs two FMAC operations a vertex |
-| Clipping | **none**: draw only what is in front of the near plane and inside the guard band (GS coordinates 0 to 4096) |
+| Clipping | none by itself: draw only what is in front of the near plane and inside the guard band (GS coordinates 0 to 4096). What crosses them needs the variant that clips (below) |
+| Z | `z_far` a little above 0, for example 64: a Z that rounds to below 0 is the nearest one for the GS |
 | Inputs | as above: the type's 32-bit format, or a format suffix |
+
+#### The variant that clips
+
+A program in the Makefile's `HLSL_CLIP` list gets a second entry in the same code, from the same
+shader. The shader's source does not change (`tests/ps2/stdclip.hlsl` has nothing of the VU).
+
+```c
+const struct mx_shader s = MX_VU_CLIP_SHADER(STDCLIP, stdclip_vu, stdclip_vu_end);
+const struct mx_shader clips = mx_shader_clip(&s);
+mx_frame_shader_setup(&s);                                 // loads both
+mx_frame_shader_draw(crosses ? &clips : &s, prim, uni, streams, n);
+```
+
+| | |
+|---|---|
+| Which one | the EE, for each draw, from a bounding box: outside, no draw; inside, `s`; across the near or far plane or the edge of the guard band, `clips` |
+| Switching | another start address: the code and the memory layout are the same, so no upload and no FLUSH |
+| Cost | `stdclip`: 12 cycles a vertex, 15 with the test; a triangle that is cut costs much more. 806 instructions together, 168 without. The clipper's memory takes 45 quadwords and a context one more: 78 vertices a batch, not 82 |
+| How | the loop judges each vertex (CLIPw) and leaves out triangles with a vertex outside (ADC); after the batch `vu::__clip_batch` (`vu.hlsli`) cuts those, from what the program wrote, and sends the rest as triangles |
+| Order | cut triangles are drawn after the others of their batch: use a Z test |
+| Colours | the GS interpolates them linearly on the screen, so a cut triangle's shading differs a little from the whole one's |
+| Primitives | triangle strips and lists; not indexed programs |
 
 ## Indexed vertex programs (VU1)
 
@@ -214,6 +237,7 @@ sent, this row's and the next row's).
 | `tests/ps2/vumem.hlsl` | VU1 | GIF packets made in a double buffer (`VU_MEMORY`) | `tests/ps2/vumem.c` |
 | `tests/ps2/ktab.hlsl` | VU1 | a keyframe model: two frames lerped, the normals from a `static const` table at run-time indices | `tests/ps2/ktab.c` (against the EE, batches of every size) |
 | `tests/ps2/stdvs.hlsl`, `stdpos.hlsl` | VU1 | standard outputs (`SV_Position`): the viewport in the matrix, and per vertex | `tests/ps2/stdvs.c` (against the EE, and pixels) |
+| `tests/ps2/stdclip.hlsl`, `stdclipc.hlsl` | VU1 | standard outputs with the variant that clips | `tests/ps2/stdclip.c` (against triangles cut on the EE) |
 | `examples/tess/tessh.hlsl` | VU1 | `tess.vsm` as a mesh shader: a Bezier patch into lit strips (`tess h`) | `tests/ps2/tessh.c` (against `tess.vsm`, every level) |
 | `tests/ps2/floor.hlsl`, `nest.hlsl`, `flags.hlsl` | VU0 | floor, nested run-time loops, float branches and integer vectors | `tests/ps2/floor.c`, `tests/ps2/loops.c`, `tests/ps2/flags.c` |
 | `examples/vumax/vh_*.hlsl` | VU1 | the twins of vumax's hand kernels: flat, Gouraud, textured, one light, SCEI (three lights, clipping) | `examples/vumax/vumax.c` part 1 (every batch size, against the EE) |
