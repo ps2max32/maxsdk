@@ -90,6 +90,26 @@ uint xtop() { return __xtop(); }
 uint xitop() { return __xitop(); }
 void xgkick(uint at) { __xgkick(at); }
 void yield() { __yield(); }
+// The program's cbuffers are from quadword at on, not from quadword 0: once, at
+// its start, with at from xitop() and constants (a draw's context).
+void __uniforms_at(uint at);
+void uniforms_at(uint at) { __uniforms_at(at); }
+
+// v, whose fields are 8 or 16 bits that UNPACK extended: never negative as
+// signed integers, so float(small(v)) is one ITOF0.
+uint4 __small(uint4 v);
+uint4 small(uint4 v) { return __small(v); }
+
+// v with any value in w, for a quadword whose w nothing reads (GIF_ST): the
+// compiler leaves out what computes it.
+float4 __any_w(float4 v);
+float4 any_w(float4 v) { return __any_w(v); }
+
+// p * scale + p.w * move, a viewport before the division by w (scale.w 1,
+// move.w 0). For p = mul(matrix, v) with a matrix from a cbuffer the compiler
+// applies it to the matrix: once per draw, not per vertex.
+float4 __viewport(float4 p, float4 scale, float4 move);
+float4 viewport(float4 p, float4 scale, float4 move) { return __viewport(p, scale, move); }
 
 #ifdef VU_CLIP
 // The clipper of a vertex program with standard outputs (SV_Position), built
@@ -227,5 +247,10 @@ void __clip_batch(uint n, uint out_, uint nreg, uint pos, uint item, uint regs, 
 
 // VU data memory, quadword by quadword: VU_MEMORY(mem); mem[vu::xtop()].xyz
 #define VU_MEMORY(name) RWStructuredBuffer<float4> name : register(u0, space1)
+// Another name for the same memory, k = 1, 2, ...: views with different k never
+// touch the same quadword in one program, so that the compiler may move their
+// loads and stores past each other (the vertices read and the packet written
+// in a loop). They may touch what the name of VU_MEMORY does.
+#define VU_MEMORY_VIEW(name, k) RWStructuredBuffer<float4> name : register(u##k, space1)
 
 #endif

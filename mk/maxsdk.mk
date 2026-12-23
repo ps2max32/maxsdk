@@ -157,13 +157,23 @@ $(OUT)/vu/%.o: $(OUT)/vu/%.bin
 # HLSL_CLIP: vertex programs with standard outputs (SV_Position) that also get
 # a variant that clips, in the same code: MX_VU_CLIP_SHADER, mx_shader_clip.
 
+#
+# HLSL_SHELL: vertex programs (names, or "vertex": all but the indexed ones)
+# whose batch loop is HLSL too: tools/vushell.py writes $(OUT)/hlsl/<name>.gen.hlsl,
+# a program over VU data memory around the shader, instead of LLVM's.
+
 VU_OPT_FLAGS ?=
+HLSL_SHELL   ?=
 IX_N         ?= 32
 HLSLS        := $(wildcard $(addsuffix /*.hlsl,$(HLSL_DIRS)))
 HLSL_NAMES    = $(basename $(notdir $(HLSLS))) $(addsuffix _ix,$(HLSL_IX))
 HLSL_OBJS     = $(patsubst %,$(OUT)/hlsl/%.o,$(HLSL_NAMES))
 HLSL_HDRS     = $(patsubst %,$(OUT)/hlsl/%.h,$(HLSL_NAMES))
 vpath %.hlsl $(HLSL_DIRS)
+HLSL_VERTEX  := $(if $(filter vertex,$(HLSL_SHELL)),$(basename $(notdir \
+                  $(if $(HLSLS),$(shell grep -l 'shader("vertex")' $(HLSLS))))))
+IN_SHELL      = $(filter $*,$(HLSL_SHELL) $(HLSL_VERTEX))
+VU_OPT        = $(patsubst -vu-$(1)=%,%,$(filter -vu-$(1)=%,$(VU_OPT_FLAGS)))
 VU_CPU        = $(if $(filter $*,$(HLSL_VU0)),vu0,vu1)
 
 $(OUT)/hlsl/%.spv.ll: %.hlsl $(MAXSDK)/ee/include/vu.hlsli $(LLVM)/clang
@@ -172,8 +182,14 @@ $(OUT)/hlsl/%.spv.ll: %.hlsl $(MAXSDK)/ee/include/vu.hlsli $(LLVM)/clang
 	  $(if $(filter $*,$(HLSL_CLIP)),-DVU_CLIP -include $(MAXSDK)/ee/include/vu.hlsli) \
 	  -finclude-default-header -I$(MAXSDK)/ee/include -Wno-deprecated-builtins $< -o $@
 
-$(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt
-	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=$(VU_CPU) $(VU_OPT_FLAGS) $< -S -o $@
+$(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt $(MAXSDK)/tools/vushell.py \
+                     $(MAXSDK)/ee/include/vu_batch.hlsli
+	$(if $(IN_SHELL),$(MAXSDK)/tools/vushell.py --llvm $(LLVM) -I$(MAXSDK)/ee/include \
+	  $(if $(filter $*,$(HLSL_CLIP)),--clip) $(addprefix --spill ,$(call VU_OPT,spill-qw)) \
+	  $(addprefix --buffer ,$(call VU_OPT,buffer-qw)) \
+	  $(addprefix --contexts ,$(call VU_OPT,contexts)) \
+	  $(filter %/$*.hlsl,$(HLSLS)) -o $(@:.vu.ll=),\
+	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=$(VU_CPU) $(VU_OPT_FLAGS) $< -S -o $@)
 
 # the indexed program from the same SPIR-V (the shorter stem wins over the
 # rule above)
@@ -185,7 +201,7 @@ $(OUT)/hlsl/%.vu.elf: $(OUT)/hlsl/%.vu.ll $(LLVM)/llc
 	$(LLVM)/llc -mtriple=vu -mcpu=$(VU_CPU) -O3 -filetype=obj $< -o $@
 
 $(OUT)/hlsl/%.h: $(OUT)/hlsl/%.vu.elf
-	$(LLVM)/llvm-objcopy --dump-section .vu.header=$@.tmp $< /dev/null
+	$(if $(IN_SHELL),cp $(@:.h=.gen.h) $@.tmp,$(LLVM)/llvm-objcopy --dump-section .vu.header=$@.tmp $< /dev/null)
 	{ echo '/* generated from $*.hlsl */'; echo '#ifndef $(shell echo $* | tr a-z A-Z)_H'; \
 	  echo '#define $(shell echo $* | tr a-z A-Z)_H'; cat $@.tmp; echo '#endif'; } > $@
 	rm -f $@.tmp

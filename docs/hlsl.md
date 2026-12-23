@@ -187,6 +187,15 @@ void patch() {
 | `vu::xtop()`, `vu::xitop()` | TOP (VU1) and ITOP, quadwords |
 | `vu::xgkick(at)` | starts the GIF packet at `at` (VU1), after the one before it; its memory stays as it is until it is sent |
 | `vu::yield()` | ends this run; MSCNT goes on after it, with the variables kept |
+| `vu::uniforms_at(at)` | the cbuffers are from quadword `at` on, not from 0; once, at the start, with `at` from `vu::xitop()` and constants (a context per draw) |
+| `vu::viewport(p, scale, move)` | `p * scale + p.w * move`; for `p = mul(matrix, v)` it goes to the matrix, once per draw |
+| `VU_MEMORY_VIEW(name, k)` | another name for the memory, k = 1, 2, ...: two views never touch the same quadword, so a loop that reads one and writes the other is pipelined |
+| `vu::small(v)` | a `uint4` of fields that UNPACK made of 8 or 16 bits: converted to float with one ITOF0 |
+| `vu::any_w(v)` | `v`, of which nothing reads w (GIF_ST): what computes it is left out |
+
+A file may have several of these programs. They share the uniforms' layout, are uploaded as one, and
+start at `VU_<NAME>_ENTRY` (0, 2, 4, ...). A vertex shader in the same file is a function that they can
+call.
 
 Memory is the program's: the header gives the place of the uniforms, `ENTRY` and `DATA_AT`, the first
 quadword after them. The uniforms are read once, at the start (MSCAL), not after a `yield`, and are not
@@ -206,6 +215,14 @@ offsets, as `points` in `tessh.hlsl`), so that one register addresses both. GIF 
 in place, as the points are computed, not copied: a strip packet is one GIF tag and the vertices,
 and a point of a row belongs to two strips (`tessh.hlsl` keeps four packets in turn: the one being
 sent, this row's and the next row's).
+
+### The program around a vertex shader
+
+`HLSL_SHELL := <names>` (or `vertex`: all but the indexed ones) builds vertex programs in two steps.
+`tools/vushell.py` writes `$(OUT)/hlsl/<name>.gen.hlsl`, a program over VU memory with the batch loop,
+the viewport, the GIF packet and, for `HLSL_CLIP`, the clipper (`ee/include/vu_batch.hlsli`), which calls
+the shader; that is compiled. The layout, the header and the speed are those of the program that LLVM
+makes without it. For a large program of your own, copy the generated file and go on from there.
 
 ## What to know
 
