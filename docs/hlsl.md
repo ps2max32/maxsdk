@@ -218,13 +218,13 @@ sent, this row's and the next row's).
 
 ### The program around a vertex shader
 
-`HLSL_SHELL := <names>` (or `vertex`: all) builds vertex programs, also as indexed ones, in two steps.
-`tools/vushell.py` writes `$(OUT)/hlsl/<name>.gen.hlsl`, a program over VU memory with the batch loop,
-the viewport, the GIF packet and, for `HLSL_CLIP`, the clipper (`ee/include/vu_batch.hlsli`), which calls
-the shader; that is compiled. An indexed program is `<name>_ix.gen.hlsl`: its loop writes the shaded
-vertices to a table, and a second one copies those of each index into the packet. The layout, the header
-and the speed are those of the program that LLVM makes without it. For a large program of your own, copy
-the generated file and go on from there.
+A vertex program, also an indexed one, is built in two steps. `tools/vushell.py` writes
+`$(OUT)/hlsl/<name>.gen.hlsl`, a program over VU memory with the batch loop, the viewport, the GIF packet
+and, for `HLSL_CLIP`, the clipper (`ee/include/vu_batch.hlsli`), which calls the shader; that is
+compiled. An indexed program is `<name>_ix.gen.hlsl`: its loop writes the shaded vertices to a table, and
+a second one copies those of each index into the packet. For a large program of your own, copy the
+generated file and go on from there. `HLSL_SHELL := <names>` limits this to those programs
+(`HLSL_SHELL :=`: none); LLVM then makes the loop of the others itself, with the same layout, header and speed.
 
 ## What to know
 

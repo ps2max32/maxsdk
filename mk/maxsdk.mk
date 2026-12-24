@@ -158,12 +158,13 @@ $(OUT)/vu/%.o: $(OUT)/vu/%.bin
 # a variant that clips, in the same code: MX_VU_CLIP_SHADER, mx_shader_clip.
 
 #
-# HLSL_SHELL: vertex programs (names, or "vertex": all; also as indexed ones) whose
-# batch loop is HLSL too: tools/vushell.py writes $(OUT)/hlsl/<name>.gen.hlsl,
-# a program over VU data memory around the shader, instead of LLVM's.
+# HLSL_SHELL: the vertex programs (names, or "vertex", the default: all; also as
+# indexed ones) whose batch loop is HLSL too: tools/vushell.py writes
+# $(OUT)/hlsl/<name>.gen.hlsl, a program over VU data memory around the shader.
+# The others (HLSL_SHELL= for all) get LLVM's own loop; `make clean` after a change.
 
 VU_OPT_FLAGS ?=
-HLSL_SHELL   ?=
+HLSL_SHELL   ?= vertex
 IX_N         ?= 32
 HLSLS        := $(wildcard $(addsuffix /*.hlsl,$(HLSL_DIRS)))
 HLSL_NAMES    = $(basename $(notdir $(HLSLS))) $(addsuffix _ix,$(HLSL_IX))
@@ -171,7 +172,7 @@ HLSL_OBJS     = $(patsubst %,$(OUT)/hlsl/%.o,$(HLSL_NAMES))
 HLSL_HDRS     = $(patsubst %,$(OUT)/hlsl/%.h,$(HLSL_NAMES))
 vpath %.hlsl $(HLSL_DIRS)
 HLSL_VERTEX  := $(if $(filter vertex,$(HLSL_SHELL)),$(basename $(notdir \
-                  $(if $(HLSLS),$(shell grep -l 'shader("vertex")' $(HLSLS))))))
+                  $(if $(HLSLS),$(shell grep -lE 'shader *\( *"vertex" *\)' $(HLSLS))))))
 IN_SHELL      = $(filter $(patsubst %_ix,%,$*),$(HLSL_SHELL) $(HLSL_VERTEX))
 VU_OPT        = $(patsubst -vu-$(1)=%,%,$(filter -vu-$(1)=%,$(VU_OPT_FLAGS)))
 VU_CPU        = $(if $(filter $*,$(HLSL_VU0)),vu0,vu1)
