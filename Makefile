@@ -346,6 +346,7 @@ $(HOST_BIN): $(HOST_SRCS) $(wildcard $(HERE)/tests/host/*.h) $(HDRS)
 
 test-host: $(HOST_BIN)
 	$(HOST_BIN)
+	$(HERE)/tests/host/test_vushell.py $(LLVM) $(OUT)/host/vushell
 
 # ---- checks -----------------------------------------------------------------
 

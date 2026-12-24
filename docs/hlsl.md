@@ -1,11 +1,14 @@
 # HLSL for the VUs
 
-VU programs are written in HLSL and compiled by the toolchain's clang, opt and llc (GOAL_VU_HLSL,
-llvm `lib/Target/VU/VUEntryABI.md`). Each `[shader("vertex")]` or `[shader("compute")]` function
-of a `.hlsl` file in `examples/*/`, `tests/ps2/` or a program's `HLSL_DIRS` is a micro program;
-`mk/maxsdk.mk` makes `<name>.o`
-(the code, symbols `<name>_vu` and `<name>_vu_end`, section `.vutext`) and `<name>.h` (the data
-memory layout, `VU_<NAME>_...`). Programs for VU0 are listed in `HLSL_VU0`.
+VU programs are written in HLSL and compiled by the toolchain's clang, opt and llc (llvm
+`lib/Target/VU/VUEntryABI.md`). Each `[shader("vertex")]` or `[shader("compute")]` function of a
+`.hlsl` file in `examples/*/`, `tests/ps2/` or a program's `HLSL_DIRS` is a micro program;
+`mk/maxsdk.mk` makes `<name>.o` (the code, symbols `<name>_vu` and `<name>_vu_end`, section
+`.vutext`) and `<name>.h` (the data memory layout, `VU_<NAME>_...`). Programs for VU0 are listed in
+`HLSL_VU0`.
+
+A vertex shader is a function of a compute program that `tools/vushell.py` writes around it ("The
+program around a vertex shader", below). A program is then compiled with:
 
 ```
 clang -cc1 -triple spirv-unknown-vulkan1.3-library -x hlsl -emit-llvm -O2 -finclude-default-header x.hlsl
@@ -60,7 +63,7 @@ two contexts above the buffers, by turns, and names it with ITOP. Its first batc
 with MSCAL: the init takes the uniforms into registers, as ps2gl's `--enter ... --cont` code does.
 The other batches start with MSCNT and keep those registers. Each batch sends only its counts and
 its inputs; the program copies the context's GIF tag in front of its outputs with NLOOP = the
-vertex count. `opt -vu-contexts=1` (make `VU_OPT_FLAGS=-vu-contexts=1`) keeps one context, which
+vertex count. `VU_OPT_FLAGS=-vu-contexts=1` (make) keeps one context, which
 a FLUSHE protects: more room for the buffers, but each draw waits for the one before.
 
 ### Standard outputs
@@ -82,7 +85,7 @@ Out stdvs(In v) {
 }
 ```
 
-The compiler adds what a GPU does after the shader: the division by w, the viewport and the GIF
+The program around the shader does what a GPU does after it: the division by w, the viewport and the GIF
 formats (`tests/ps2/stdvs.hlsl`, 12 cycles a vertex).
 
 | Output | |
@@ -113,22 +116,22 @@ mx_frame_shader_draw(crosses ? &clips : &s, prim, uni, streams, n);
 | Which one | the EE, for each draw, from a bounding box: outside, no draw; inside, `s`; across the near or far plane or the edge of the guard band, `clips` |
 | Switching | another start address: the code and the memory layout are the same, so no upload and no FLUSH |
 | Cost | `stdclip`: 12 cycles a vertex, 15 with the test; a triangle that is cut costs much more. 806 instructions together, 168 without. The clipper's memory takes 45 quadwords and a context one more: 78 vertices a batch, not 82 |
-| How | the loop judges each vertex (CLIPw) and leaves out triangles with a vertex outside (ADC); after the batch `vu::__clip_batch` (`vu.hlsli`) cuts those, from what the program wrote, and sends the rest as triangles |
+| How | the loop judges each vertex (CLIPw) and leaves out triangles with a vertex outside (ADC); after the batch `vu::clip_batch` (`vu_batch.hlsli`) cuts those, from what the program wrote, and sends the rest as triangles |
 | Order | cut triangles are drawn after the others of their batch: use a Z test |
 | Colours | the GS interpolates them linearly on the screen, so a cut triangle's shading differs a little from the whole one's |
 | Primitives | triangle strips and lists; not indexed programs |
 
 ## Indexed vertex programs (VU1)
 
-The same vertex shader, built with `opt -vu-indexed=N` (the Makefile's `HLSL_IX` list makes
-`<name>_ix` from `<name>.hlsl`, `IX_N` vertices, the header's macros `VU_IX_<NAME>_...`), draws
+The same vertex shader in another program (the Makefile's `HLSL_IX` list makes `<name>_ix` from
+`<name>.hlsl`, `IX_N` vertices, the header's macros `VU_IX_<NAME>_...`), draws
 batches of N vertices and up to `MAX_I` indices: the code runs once for each vertex and writes
 its outputs into a table; then the program copies them into the GIF packet by the index list (8
 VU1 cycles an index for 3 outputs). A vertex that the triangles share is transformed once.
 
 | | Indexed |
 |---|---|
-| Layout (llvm `VUEntryABI.md`) | each buffer: counts, inputs, indices; shared: one GIF packet (a batch waits with an XGKICK of an empty tag until the GIF has read the one before), the contexts (as strips), the table |
+| Layout (below) | each buffer: counts, inputs, indices; shared: one GIF packet (a batch waits with an XGKICK of an empty tag until the GIF has read the one before), the contexts (as strips), the table |
 | EE side (`<mx/frame.h>`) | `MX_VU_ISHADER(IX_NAME, ...)`, `mx_frame_shader_idraw(s, prim, uni, streams, batches, n)`, a `struct mx_ibatch` per batch: the first vertex (a multiple of `align`), the vertex and index counts, the indices |
 | Indices | bytes, UNPACK V4-8U, each the vertex times `OUT_QW`; sent in whole quadwords of 16; (N − 1) × `OUT_QW` ≤ 255 |
 | Strips | restart by repeating vertices (degenerate triangles); the gather does not look at the primitive |
@@ -223,8 +226,51 @@ A vertex program, also an indexed one, is built in two steps. `tools/vushell.py`
 and, for `HLSL_CLIP`, the clipper (`ee/include/vu_batch.hlsli`), which calls the shader; that is
 compiled. An indexed program is `<name>_ix.gen.hlsl`: its loop writes the shaded vertices to a table, and
 a second one copies those of each index into the packet. For a large program of your own, copy the
-generated file and go on from there. `HLSL_SHELL := <names>` limits this to those programs
-(`HLSL_SHELL :=`: none); LLVM then makes the loop of the others itself, with the same layout, header and speed.
+generated file and go on from there.
+
+The generated file starts with the places in memory. The header has the same ones as macros
+(`VU_<NAME>_BUF_QW`, `IN_AT`, `OUT_AT`, `CTX_AT`, `MAX_N`, ...), which `MX_VU_SHADER` reads. A vertex
+program is double buffered (VIF1 BASE 0, OFFSET `BUF_QW`), at XTOP:
+
+```
+0                counts (from the EE): x the vertex count
+IN_AT ...        inputs, ITEM_QW quadwords per vertex
+OUT_AT           GIF tag (the context's, with NLOOP = the vertex count)
+OUT_AT + 1 ...   outputs, OUT_QW quadwords per vertex
+```
+
+Above both buffers, from `CTX_AT`, are `NCTX` contexts of `CTX_QW` quadwords: the GIF tag (NLOOP 0), the
+uniforms (`UNI_QW`) and, with a variant that clips, the GIF tag of one triangle (`CLIP_TAG`). Then come
+the clipper's memory, the constant tables (`CONST_AT`) and the spills. `MAX_N` vertices fit a buffer;
+batches start at multiples of `ALIGN` vertices, because an UNPACK ends on a quadword of every input
+stream.
+
+The two contexts take turns, one per draw that has batches: VIF1 gets to the context of draw d + 2 after
+the MSCAL of draw d + 1, which waits until the batches of draw d have ended, so no context is written while
+a batch reads it. Each batch is one MSCAL or MSCNT, so the batches take the two buffers by turns too.
+
+An indexed program has in each buffer:
+
+```
+0                counts (from the EE): x vertices, z index quadwords, w indices (NLOOP)
+IN_AT ...        inputs, ITEM_QW quadwords per vertex
+IDX_AT ...       indices: UNPACK V4-8U, four to a quadword, each the vertex times OUT_QW
+```
+
+and above both, shared by the batches:
+
+```
+OUT_AT           GIF tag, then OUT_QW quadwords per index (MAX_I of them)
+EMPTY_AT         an empty GIF tag (NLOOP 0, EOP), written by the program
+CTX_AT ...       the contexts
+TAB_AT ...       the table: OUT_QW quadwords per vertex
+                 (then the constant tables and the spills)
+```
+
+After the vertex loop the program sends the empty tag: XGKICK waits until the GIF has read the packet of
+the batch before, so the one packet can be written again. The GIF reads a packet while the next batch's
+vertex loop runs. The index list may end with up to 3 more indices than NLOOP: their outputs land after
+the packet.
 
 ## What to know
 

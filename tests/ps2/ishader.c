@@ -1,4 +1,4 @@
-/* Indexed HLSL vertex programs (opt -vu-indexed, llvm VUEntryABI.md): the
+/* Indexed HLSL vertex programs (docs/hlsl.md): the
    quality-level shaders apps/procgen/lvl0-2.hlsl and the model demo's
    apps/model/m*.hlsl built indexed (<name>_ix, the HLSL_IX list of the
    Makefile), single batches through VIF1 for every vertex count and a set of

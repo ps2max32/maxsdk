@@ -258,8 +258,8 @@ MX_INLINE struct mx_shader mx_shader_clip(const struct mx_shader *s) {
   return c;
 }
 
-/* An indexed vertex program (built with opt -vu-indexed=N: the HLSL_IX list
-   of the Makefile, docs/hlsl.md). */
+/* An indexed vertex program (the HLSL_IX list of the Makefile,
+   docs/hlsl.md). */
 #define MX_VU_ISHADER(NAME, code_, code_end_)                                                      \
   ((struct mx_shader){.code = (code_),                                                             \
                       .code_bytes = (u32)((code_end_) - (code_)),                                  \

@@ -724,7 +724,7 @@ void mx_frame_shader_setup(const struct mx_shader *s) {
 static u32 ctx_turn;
 
 /* The context of a draw that has batches (a draw without must not take one:
-   see llvm VUEntryABI.md), into the stream. */
+   see docs/hlsl.md), into the stream. */
 static void draw_context(const struct mx_shader *s, u32 prim, const void *uni) {
   ctx_turn = s->nctx > 1 ? ctx_turn ^ 1 : 0;
   u32 ctx = mx_shader_ctx(s, ctx_turn);

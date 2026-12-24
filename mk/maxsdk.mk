@@ -8,7 +8,8 @@
 #   HLSL_IX      programs also built indexed, HLSL_VU0 programs for VU0,
 #                IX_N (or IX_N_<name>) vertices per indexed batch,
 #                HLSL_CLIP programs with a variant that clips,
-#                VU_OPT_FLAGS for opt (e.g. -vu-contexts=1)
+#                VU_OPT_FLAGS (-vu-spill-qw=N; vertex programs
+#                also -vu-contexts=1, -vu-buffer-qw=N)
 # Optional: PS2MAX, LLVM, MAXSDK_OUT (where libmx.a and crt0 are built),
 # MX_TARGET (mxos or standalone, below).
 #
@@ -158,56 +159,52 @@ $(OUT)/vu/%.o: $(OUT)/vu/%.bin
 # a variant that clips, in the same code: MX_VU_CLIP_SHADER, mx_shader_clip.
 
 #
-# HLSL_SHELL: the vertex programs (names, or "vertex", the default: all; also as
-# indexed ones) whose batch loop is HLSL too: tools/vushell.py writes
-# $(OUT)/hlsl/<name>.gen.hlsl, a program over VU data memory around the shader.
-# The others (HLSL_SHELL= for all) get LLVM's own loop; `make clean` after a change.
+# A vertex shader is a function of a program over VU data memory, which
+# tools/vushell.py writes: $(OUT)/hlsl/<name>.gen.hlsl, the batch loop, the GIF
+# packet and the clipper around it (docs/hlsl.md).
 
 VU_OPT_FLAGS ?=
-HLSL_SHELL   ?= vertex
 IX_N         ?= 32
 HLSLS        := $(wildcard $(addsuffix /*.hlsl,$(HLSL_DIRS)))
 HLSL_NAMES    = $(basename $(notdir $(HLSLS))) $(addsuffix _ix,$(HLSL_IX))
 HLSL_OBJS     = $(patsubst %,$(OUT)/hlsl/%.o,$(HLSL_NAMES))
 HLSL_HDRS     = $(patsubst %,$(OUT)/hlsl/%.h,$(HLSL_NAMES))
 vpath %.hlsl $(HLSL_DIRS)
-HLSL_VERTEX  := $(if $(filter vertex,$(HLSL_SHELL)),$(basename $(notdir \
-                  $(if $(HLSLS),$(shell grep -lE 'shader *\( *"vertex" *\)' $(HLSLS))))))
-IN_SHELL      = $(filter $(patsubst %_ix,%,$*),$(HLSL_SHELL) $(HLSL_VERTEX))
+HLSL_VERTEX  := $(basename $(notdir $(if $(HLSLS),$(shell grep -lE 'shader *\( *"vertex" *\)' $(HLSLS)))))
 VU_OPT        = $(patsubst -vu-$(1)=%,%,$(filter -vu-$(1)=%,$(VU_OPT_FLAGS)))
 VU_CPU        = $(if $(filter $*,$(HLSL_VU0)),vu0,vu1)
 
 $(OUT)/hlsl/%.spv.ll: %.hlsl $(MAXSDK)/ee/include/vu.hlsli $(LLVM)/clang
 	@mkdir -p $(dir $@)
 	$(LLVM)/clang -cc1 -triple spirv-unknown-vulkan1.3-library -x hlsl -emit-llvm -O2 \
-	  $(if $(filter $*,$(HLSL_CLIP)),-DVU_CLIP -include $(MAXSDK)/ee/include/vu.hlsli) \
 	  -finclude-default-header -I$(MAXSDK)/ee/include -Wno-deprecated-builtins $< -o $@
 
-$(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt $(MAXSDK)/tools/vushell.py \
-                     $(MAXSDK)/ee/include/vu_batch.hlsli
-	$(if $(IN_SHELL),$(MAXSDK)/tools/vushell.py --llvm $(LLVM) -I$(MAXSDK)/ee/include \
-	  $(if $(filter $*,$(HLSL_CLIP)),--clip) $(addprefix --spill ,$(call VU_OPT,spill-qw)) \
-	  $(addprefix --buffer ,$(call VU_OPT,buffer-qw)) \
-	  $(addprefix --contexts ,$(call VU_OPT,contexts)) \
-	  $(filter %/$*.hlsl,$(HLSLS)) -o $(@:.vu.ll=),\
-	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=$(VU_CPU) $(VU_OPT_FLAGS) $< -S -o $@)
+$(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt
+	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=$(VU_CPU) \
+	  $(filter-out -vu-contexts=% -vu-buffer-qw=%,$(VU_OPT_FLAGS)) $< -S -o $@
 
-# the indexed program from the same SPIR-V (the shorter stem wins over the
+VU_SHELL      = $(MAXSDK)/tools/vushell.py --llvm $(LLVM) -I$(MAXSDK)/ee/include \
+                  $(addprefix --spill ,$(call VU_OPT,spill-qw)) \
+                  $(addprefix --contexts ,$(call VU_OPT,contexts))
+VU_SHELL_DEPS = $(MAXSDK)/tools/vushell.py $(MAXSDK)/ee/include/vu.hlsli \
+                $(MAXSDK)/ee/include/vu_batch.hlsli $(LLVM)/clang $(LLVM)/opt
+
+$(HLSL_VERTEX:%=$(OUT)/hlsl/%.vu.ll): $(OUT)/hlsl/%.vu.ll: %.hlsl $(VU_SHELL_DEPS)
+	@mkdir -p $(dir $@)
+	$(VU_SHELL) $(if $(filter $*,$(HLSL_CLIP)),--clip) \
+	  $(addprefix --buffer ,$(call VU_OPT,buffer-qw)) $< -o $(@:.vu.ll=)
+
+# the indexed program of the same shader (the shorter stem wins over the
 # rule above)
-$(OUT)/hlsl/%_ix.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt $(MAXSDK)/tools/vushell.py \
-                        $(MAXSDK)/ee/include/vu_batch.hlsli
-	$(if $(IN_SHELL),$(MAXSDK)/tools/vushell.py --llvm $(LLVM) -I$(MAXSDK)/ee/include \
-	  --indexed $(or $(IX_N_$*),$(IX_N)) --prefix VU_IX_ \
-	  $(addprefix --spill ,$(call VU_OPT,spill-qw)) $(addprefix --contexts ,$(call VU_OPT,contexts)) \
-	  $(filter %/$*.hlsl,$(HLSLS)) -o $(@:.vu.ll=),\
-	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=vu1 -vu-indexed=$(or $(IX_N_$*),$(IX_N)) \
-	  -vu-header-prefix=VU_IX_ $(VU_OPT_FLAGS) $< -S -o $@)
+$(OUT)/hlsl/%_ix.vu.ll: %.hlsl $(VU_SHELL_DEPS)
+	@mkdir -p $(dir $@)
+	$(VU_SHELL) --indexed $(or $(IX_N_$*),$(IX_N)) --prefix VU_IX_ $< -o $(@:.vu.ll=)
 
 $(OUT)/hlsl/%.vu.elf: $(OUT)/hlsl/%.vu.ll $(LLVM)/llc
 	$(LLVM)/llc -mtriple=vu -mcpu=$(VU_CPU) -O3 -filetype=obj $< -o $@
 
 $(OUT)/hlsl/%.h: $(OUT)/hlsl/%.vu.elf
-	$(if $(IN_SHELL),cp $(@:.h=.gen.h) $@.tmp,$(LLVM)/llvm-objcopy --dump-section .vu.header=$@.tmp $< /dev/null)
+	$(if $(filter $(patsubst %_ix,%,$*),$(HLSL_VERTEX)),cp $(@:.h=.gen.h) $@.tmp,$(LLVM)/llvm-objcopy --dump-section .vu.header=$@.tmp $< /dev/null)
 	{ echo '/* generated from $*.hlsl */'; echo '#ifndef $(shell echo $* | tr a-z A-Z)_H'; \
 	  echo '#define $(shell echo $* | tr a-z A-Z)_H'; cat $@.tmp; echo '#endif'; } > $@
 	rm -f $@.tmp

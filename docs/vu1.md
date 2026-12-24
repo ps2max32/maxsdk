@@ -112,7 +112,7 @@ Later (PLAN_PROCGEN P4/P5, PS2, 2026-10-23), same measurement:
 ## Draw contexts (PS2, 2026-10-25)
 
 HLSL vertex programs take the GIF tag and the uniforms from a context that the EE writes once
-per draw (llvm `VUEntryABI.md`), not from every batch. EE cycles; `apps/procgen/levels.c`
+per draw ([hlsl.md](hlsl.md)), not from every batch. EE cycles; `apps/procgen/levels.c`
 (scene A) and `apps/model/model.c` (8 x 8 copies, no vsync), the same build otherwise.
 
 | | Uniforms in every batch | Two contexts (default) | One context (FLUSHE per draw) |
@@ -129,7 +129,7 @@ buffers more room but costs up to 6 % (the pipeline drains at every draw): two i
 
 Then (stage 2) the program loads the uniforms once per draw: MSCAL for a draw's first batch (the
 init, then the batch), MSCNT for the others, which continue after the E bit of the batch before
-with its registers (llvm `VUEntryABI.md`):
+with its registers ([hlsl.md](hlsl.md)):
 
 | | Two contexts (above) | + init once per draw |
 |---|---|---|
