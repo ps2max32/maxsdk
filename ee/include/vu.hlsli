@@ -68,7 +68,11 @@ uint clip_flags() { return __fcget(); }
 // in an indexed one (built with -vu-indexed) the vertices are judged in the
 // order of the inputs, so it is this vertex's judgement (0x3F) and the
 // gather sets ADC where it or one of the two indices before has it.
+#ifdef VU_INDEXED // the program that tools/vushell.py writes: its gather ORs them
+uint clipped_triangle() { return __fcand(0x3F); }
+#else
 uint clipped_triangle() { return __fcand_tri(); }
+#endif
 // The w field of GIF_XYZ2 or GIF_XYZF2 that sets ADC (bit 15: no triangle
 // ends at this vertex) when adc is 1 (a clipped result). Only bit 15 of w is
 // read.

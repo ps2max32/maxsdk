@@ -56,6 +56,8 @@ def read_ast(cmd, src):
     text = subprocess.run(cmd + ['-ast-dump', src], capture_output=True, text=True)
     if text.returncode:
         sys.exit(text.stderr)
+    global gather_adc
+    gather_adc = bool(re.search(r"DeclRefExpr .*'clipped_triangle'", text.stdout))
     lines = [re.sub(r' 0x[0-9a-f]+', '', l) for l in text.stdout.splitlines()]
     depth = lambda l: re.match(r'[|` -]*', l).end() // 2
     structs, statics, entry, cur = {}, [], None, None
@@ -176,18 +178,39 @@ class Layout:
     def __init__(self, a, inp, out, uni, const):
         nin, nout = len(inp.slots), len(out.regs)
         self.uni, self.const, self.nctx = uni, const, a.contexts
+        self.align = max([16 // math.gcd(16, f.bytes) for f in inp.slots] + [1])
+        self.in_at = 1
+        if a.indexed:
+            return self.indexed(a, nin, nout)
         self.const_at = 1024 - a.spill - const
         self.ctx_qw = 1 + uni + (1 if a.clip else 0)
         self.work = self.const_at - CLIP_QW
         self.empty = self.work - 1
         self.ctx_at = (self.empty if a.clip else self.const_at) - a.contexts * self.ctx_qw
         self.buf = a.buffer or self.ctx_at // 2
-        self.align = max([16 // math.gcd(16, f.bytes) for f in inp.slots] + [1])
-        self.in_at = 1
         self.max_n = max(0, (self.buf - 2 - (self.align - 1) * nin) // (nin + nout))
         self.out_at = self.in_at + (self.max_n + self.align - 1) * nin
         if 2 * self.buf > self.ctx_at or self.max_n < self.align or self.out_at > 1023:
             die(f'the buffer of {self.buf} quadwords has no room for a batch')
+
+    def indexed(self, a, nin, nout):
+        """Each of the two buffers: counts, vertices, indices (four to a quadword).
+        Above them, shared: the one GIF packet, an empty GIF tag, the contexts and
+        the table of the shaded vertices."""
+        n = self.max_n = a.indexed
+        self.const_at = 1024 - a.spill - self.const
+        self.ctx_qw = 1 + self.uni
+        self.idx_at = self.in_at + (n + self.align - 1) * nin
+        self.tab_at = self.const_at - n * nout
+        self.ctx_at = self.tab_at - a.contexts * self.ctx_qw
+        self.empty = self.ctx_at - 1
+        self.max_i = max(0, (self.empty - 1 - 2 * self.idx_at) // (8 + 16 * nout) * 16)
+        self.buf = self.idx_at + self.max_i // 4
+        self.out_at = 2 * self.buf
+        if self.max_i < 16 or self.out_at + 1 + self.max_i * nout > self.empty:
+            die(f'VU1 data memory has no room for batches of {n} indexed vertices')
+        if (n - 1) * nout > 255:
+            die(f'{n} vertices of {nout} outputs are too many for byte indices')
 
 
 def fetch(f, at):
@@ -200,17 +223,39 @@ def fetch(f, at):
     return f'vu::small(asuint({m})){f.swizzle}' if not f.key.endswith('_32') else f'asuint({m}){f.swizzle}'
 
 
-def store(f, at):
+def value(f):
+    """An output as the shader gives it, as the fields of a quadword."""
     v = f'r.{f.name}'
     if f.scalar == 'float' and f.reg == 'ST' and f.n == 4:
-        v = f'vu::any_w({v})'
-    if f.scalar != 'float':
-        v = f'asfloat({v})'
-    return f'vu_out[{at}]{f.swizzle if f.n < 4 else ""} = {v};'
+        return f'vu::any_w({v})'
+    return v if f.scalar == 'float' else f'asfloat({v})'
 
 
 def plus(a, n):
     return f'{a} + {n}' if n else a
+
+
+def gather(out):
+    """The packet: the table's registers of each index."""
+    nout = len(out.regs)
+    adc = max((k for k, r in enumerate(out.regs) if r.startswith('XYZ')), default=0) if gather_adc else -1
+    w = ['        // the packet: for each index its vertex in the table',
+         '        uint nq = vu::begin_packet(top, vu_OUT, vu_EMPTY);',
+         '        uint idx = top + vu_IDX, pkt = vu_OUT + 1;']
+    if adc >= 0:
+        w += ['        // no triangle ends at an index when it or one of the two before is outside',
+              '        uint last = 0, before = 0;']
+    w += [f'        for (uint k = 0; k < nq; ++k, idx += 1, pkt += {4 * nout}) {{']
+    for i in range(4):
+        w += [f'            uint {"abcd"[i]} = vu_TABLE + asuint(vu_in[idx].{"xyzw"[i]});']
+        for k in range(nout):
+            w += [f'            vu_out[{plus("pkt", i * nout + k)}] = vu_table[{plus("abcd"[i], k)}];']
+        if adc >= 0:
+            at = 'abcd'[i]
+            w += [f'            uint {at}w = asuint(vu_table[{plus(at, adc)}].w) & 0x8000;',
+                  f'            vu_out[{plus("pkt", i * nout + adc)}].w = asfloat({at}w | last | before);',
+                  f'            before = last, last = {at}w;']
+    return w + ['        }']
 
 
 def program(a, src, name, tin, inp, tout, out, statics, lay):
@@ -218,13 +263,23 @@ def program(a, src, name, tin, inp, tout, out, statics, lay):
     w = []
     w += [f'// Written by tools/vushell.py from {os.path.basename(src)}: the program that runs it on VU1. A',
           '// copy of this file is a start for a program of your own.',
+          *(['#define VU_INDEXED'] if a.indexed else []),
           f'#include "{os.path.basename(src)}"', '#include "vu_batch.hlsli"', '']
     if std:
         w += ['// after the uniforms of the shader (mx_shader_viewport)',
               'cbuffer vu_viewport { float4 viewport_scale, viewport_move; };', '']
-    w += ['// VU data memory, in quadwords; IN and OUT: in each of the two buffers']
-    w += [f'static const uint vu_IN = {lay.in_at};     // the vertices, {nin} quadwords each',
-          f'static const uint vu_OUT = {lay.out_at};  // the GIF tag, then {" ".join(out.regs)} of each vertex']
+    regs = ' '.join(out.regs)
+    if a.indexed:
+        w += ['// VU data memory, in quadwords; IN and IDX: in each of the two buffers',
+              f'static const uint vu_IN = {lay.in_at};      // the vertices, {nin} quadwords each',
+              f'static const uint vu_IDX = {lay.idx_at};    // the indices, four in each: a vertex times {nout}',
+              f'static const uint vu_OUT = {lay.out_at};    // the GIF tag, then {regs} of each index',
+              f'static const uint vu_EMPTY = {lay.empty};  // an empty GIF tag',
+              f'static const uint vu_TABLE = {lay.tab_at};  // {regs} of each vertex']
+    else:
+        w += ['// VU data memory, in quadwords; IN and OUT: in each of the two buffers',
+              f'static const uint vu_IN = {lay.in_at};     // the vertices, {nin} quadwords each',
+              f'static const uint vu_OUT = {lay.out_at};  // the GIF tag, then {regs} of each vertex']
     if a.clip:
         w += [f'static const uint vu_EMPTY = {lay.empty}; // an empty GIF tag',
               f'static const uint vu_WORK = {lay.work};  // the clipper\'s memory']
@@ -248,12 +303,17 @@ def program(a, src, name, tin, inp, tout, out, statics, lay):
             w += ['    float3 cs = vu::clip_scale(viewport_scale), cm = vu::clip_move(viewport_scale, viewport_move);']
         for s, t in statics:
             w += [f'    {t} {s}_first = {s};']
-        w += ['    for (;;) {', '        uint top = vu::xtop(), n = vu::begin_batch(top, top + vu_OUT);']
+        if a.indexed:
+            w += ['    vu::empty_tag(vu_EMPTY);', '    for (;;) {',
+                  '        uint top = vu::xtop(), n = asuint(vu_mem[top].x);']
+        else:
+            w += ['    for (;;) {', '        uint top = vu::xtop(), n = vu::begin_batch(top, top + vu_OUT);']
         for s, t in statics:
             w += [f'        {s} = {s}_first;']
         if clip:
             w += ['        uint cut = 0;']
-        w += ['        uint in_ = top + vu_IN, out_ = top + vu_OUT + 1;',
+        to = 'vu_table' if a.indexed else 'vu_out'
+        w += [f'        uint in_ = top + vu_IN, out_ = {"vu_TABLE" if a.indexed else "top + vu_OUT + 1"};',
               f'        for (uint i = 0; i < n; ++i, in_ += {nin}, out_ += {nout}) {{',
               f'            {tout} r = {name}(vu_fetch(in_, i));']
         k = 0
@@ -263,16 +323,16 @@ def program(a, src, name, tin, inp, tout, out, statics, lay):
             if out.tex:
                 t = f'r.{out.tex.name}'
                 t = t + ('.xy' if out.tex.n > 2 else '') if out.tex.n >= 2 else f'float2({t}, 0)'
-                w += [f'            vu::put_st({plus("out_", k)}, {t}, q);']
+                w += [f'            {to}[{plus("out_", k)}] = vu::gif_st({t}, q);']
                 k += 1
             if out.colour or out.tex:
                 c = '(float4)1' if not out.colour else f'r.{out.colour.name}'
                 if out.colour and out.colour.n == 3:
                     c = f'float4({c}, 1)'
-                w += [f'            vu::put_colour({plus("out_", k)}, {c}, vu::{"TEXTURED" if out.tex else "PLAIN"});']
+                w += [f'            {to}[{plus("out_", k)}] = vu::gif_colour({c}, vu::{"TEXTURED" if out.tex else "PLAIN"});']
                 k += 1
             if not clip:
-                w += [f'            vu_out[{plus("out_", k)}] = asfloat(vu::screen(p, q));']
+                w += [f'            {to}[{plus("out_", k)}] = asfloat(vu::screen(p, q));']
             else:
                 w += ['            // no triangle ends at this vertex when one of its three is outside',
                       '            vu::clip(p.xyz * cs + cm * p.w, p.w);',
@@ -283,14 +343,19 @@ def program(a, src, name, tin, inp, tout, out, statics, lay):
                       '            vu_in[in_] = p; // for the clipper',
                       f'            vu_out[{plus("out_", k)}] = asfloat(xyz);']
         else:
-            for f in out.fields:
-                w += [f'            {store(f, plus("out_", k))}']
-                k += 1
-        w += ['        }', '        vu::xgkick(top + vu_OUT);']
+            # all of them first: the loop's loads then stay in front of its stores
+            for k, f in enumerate(out.fields):
+                w += [f'            {"float" + (str(f.n) if f.n > 1 else "")} {f.reg.lower()}_{k} = {value(f)};']
+            for k, f in enumerate(out.fields):
+                w += [f'            {to}[{plus("out_", k)}]{f.swizzle} = {f.reg.lower()}_{k};']
+        w += ['        }']
+        if a.indexed:
+            w += gather(out)
+        w += [f'        vu::xgkick({"vu_OUT" if a.indexed else "top + vu_OUT"});']
         if clip:
-            regs = (1 if out.tex else 0) | (2 if len(out.regs) > (2 if out.tex else 1) else 0)
+            mask = (1 if out.tex else 0) | (2 if len(out.regs) > (2 if out.tex else 1) else 0)
             w += ['        if (cut != 0) {', '            uint ctx = vu::xitop();',
-                  f'            vu::clip_batch(n, top + vu_OUT + 1, {nout}, top + vu_IN, {nin}, {regs}, ctx, '
+                  f'            vu::clip_batch(n, top + vu_OUT + 1, {nout}, top + vu_IN, {nin}, {mask}, ctx, '
                   f'ctx + {1 + lay.uni},', f'                           ctx + {lay.uni - 1}, vu_WORK, vu_EMPTY);',
                   '        }']
         w += ['        vu::yield();', '    }', '}']
@@ -322,7 +387,13 @@ def header(a, name, inp, out, lay, compiled):
     D('ALIGN', lay.align, 'batches start at multiples of it')
     D('COUNTS', 0, 'x vertices, z index quadwords, w indices')
     D('IN_AT', lay.in_at, 'first item')
-    D('OUT_AT', lay.out_at, 'the output GIF tag')
+    D('OUT_AT', lay.out_at, 'the output GIF tag' + (', one for both buffers' if a.indexed else ''))
+    if a.indexed:
+        D('INDEXED', 1)
+        D('EMPTY_AT', lay.empty, 'the empty GIF tag')
+        D('MAX_I', lay.max_i, 'indices per batch, a multiple of 16')
+        D('TAB_AT', lay.tab_at, 'the outputs of the vertices')
+        D('IDX_AT', lay.idx_at, 'the indices, V4-8U, each vertex * OUT_QW')
     D('NREG', len(out.regs))
     D('REGS', '0x%xull' % sum(GIF[r] << 4 * k for k, r in enumerate(out.regs)), 'GIF register list')
     D('NIN', len(inp.slots))
@@ -354,6 +425,7 @@ def main():
     p.add_argument('--llvm', required=True, help="LLVM's bin directory")
     p.add_argument('-I', action='append', default=[])
     p.add_argument('--clip', action='store_true', help='also the variant that clips (standard outputs)')
+    p.add_argument('--indexed', type=int, default=0, metavar='N', help='the indexed program, N vertices a batch')
     p.add_argument('--spill', type=int, default=0, help='quadwords for spills')
     p.add_argument('--buffer', type=int, default=0, help='quadwords of a buffer')
     p.add_argument('--contexts', type=int, default=2, choices=(1, 2))
@@ -366,6 +438,9 @@ def main():
     inp, out = Inputs(fin), Outputs(fout)
     if a.clip and not out.position:
         die(f'{name}: only a program with SV_Position has a variant that clips')
+    if a.indexed and (a.clip or a.buffer or statics):
+        die(f'{name}: an indexed program has no variant that clips, no buffer size and no values that go '
+            'from vertex to vertex')
     gen, ll = a.o + '.gen.hlsl', a.o + '.vu.ll'
 
     # The layout needs the sizes of the uniforms and of the constant tables,

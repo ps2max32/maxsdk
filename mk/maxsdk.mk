@@ -158,8 +158,8 @@ $(OUT)/vu/%.o: $(OUT)/vu/%.bin
 # a variant that clips, in the same code: MX_VU_CLIP_SHADER, mx_shader_clip.
 
 #
-# HLSL_SHELL: vertex programs (names, or "vertex": all but the indexed ones)
-# whose batch loop is HLSL too: tools/vushell.py writes $(OUT)/hlsl/<name>.gen.hlsl,
+# HLSL_SHELL: vertex programs (names, or "vertex": all; also as indexed ones) whose
+# batch loop is HLSL too: tools/vushell.py writes $(OUT)/hlsl/<name>.gen.hlsl,
 # a program over VU data memory around the shader, instead of LLVM's.
 
 VU_OPT_FLAGS ?=
@@ -172,7 +172,7 @@ HLSL_HDRS     = $(patsubst %,$(OUT)/hlsl/%.h,$(HLSL_NAMES))
 vpath %.hlsl $(HLSL_DIRS)
 HLSL_VERTEX  := $(if $(filter vertex,$(HLSL_SHELL)),$(basename $(notdir \
                   $(if $(HLSLS),$(shell grep -l 'shader("vertex")' $(HLSLS))))))
-IN_SHELL      = $(filter $*,$(HLSL_SHELL) $(HLSL_VERTEX))
+IN_SHELL      = $(filter $(patsubst %_ix,%,$*),$(HLSL_SHELL) $(HLSL_VERTEX))
 VU_OPT        = $(patsubst -vu-$(1)=%,%,$(filter -vu-$(1)=%,$(VU_OPT_FLAGS)))
 VU_CPU        = $(if $(filter $*,$(HLSL_VU0)),vu0,vu1)
 
@@ -193,9 +193,14 @@ $(OUT)/hlsl/%.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt $(MAXSDK)/tools/vushell.py
 
 # the indexed program from the same SPIR-V (the shorter stem wins over the
 # rule above)
-$(OUT)/hlsl/%_ix.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt
+$(OUT)/hlsl/%_ix.vu.ll: $(OUT)/hlsl/%.spv.ll $(LLVM)/opt $(MAXSDK)/tools/vushell.py \
+                        $(MAXSDK)/ee/include/vu_batch.hlsli
+	$(if $(IN_SHELL),$(MAXSDK)/tools/vushell.py --llvm $(LLVM) -I$(MAXSDK)/ee/include \
+	  --indexed $(or $(IX_N_$*),$(IX_N)) --prefix VU_IX_ \
+	  $(addprefix --spill ,$(call VU_OPT,spill-qw)) $(addprefix --contexts ,$(call VU_OPT,contexts)) \
+	  $(filter %/$*.hlsl,$(HLSLS)) -o $(@:.vu.ll=),\
 	$(LLVM)/opt -mtriple=vu -O2 -vu-cpu=vu1 -vu-indexed=$(or $(IX_N_$*),$(IX_N)) \
-	  -vu-header-prefix=VU_IX_ $(VU_OPT_FLAGS) $< -S -o $@
+	  -vu-header-prefix=VU_IX_ $(VU_OPT_FLAGS) $< -S -o $@)
 
 $(OUT)/hlsl/%.vu.elf: $(OUT)/hlsl/%.vu.ll $(LLVM)/llc
 	$(LLVM)/llc -mtriple=vu -mcpu=$(VU_CPU) -O3 -filetype=obj $< -o $@

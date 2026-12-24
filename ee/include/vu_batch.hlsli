@@ -11,29 +11,45 @@
 
 VU_MEMORY(vu_mem);
 VU_MEMORY_VIEW(vu_in, 1);  // the vertices of the batch, in its loop
-VU_MEMORY_VIEW(vu_out, 2); // the GIF packet, in its loop
+VU_MEMORY_VIEW(vu_out, 2); // the GIF packet, in the loop that writes it
+VU_MEMORY_VIEW(vu_table, 3); // indexed: the shaded vertices
 
 namespace vu {
+// An empty GIF tag at at: an XGKICK of it waits until the packet before has left.
+void empty_tag(uint at) { vu_mem[at] = asfloat(uint4(0x8000, 0, 0, 0)); }
+
 // The start of a batch: its vertex count, from the buffer at top; the draw's
 // GIF tag, from the context, to out_, with the count.
 uint begin_batch(uint top, uint out_) {
     uint tag = xitop(), n = asuint(vu_mem[top].x);
     vu_mem[out_] = vu_mem[tag];
-    vu_mem[out_].x = asfloat(asuint(vu_mem[tag].x) | n);
+    vu_mem[out_].x = asfloat((asuint(vu_mem[tag].x) | n) & 0xFFFF);
     return n;
 }
 
+// Indexed: the packet's GIF tag, with the batch's number of indices, when the
+// packet before has left (there is one, for both buffers). Returns the number
+// of index quadwords.
+uint begin_packet(uint top, uint out_, uint empty) {
+    xgkick(empty);
+    uint tag = xitop();
+    vu_mem[out_] = vu_mem[tag];
+    vu_mem[out_].x = asfloat((asuint(vu_mem[tag].x) | asuint(vu_mem[top].w)) & 0xFFFF);
+    return asuint(vu_mem[top].z);
+}
+
 // The GIF registers of the standard outputs, from the shader's and q = 1 / w.
-void put_st(uint at, float2 uv, float q) { vu_out[at] = any_w(float4(uv * q, q, 0)); }
+float4 gif_st(float2 uv, float q) { return any_w(float4(uv * q, q, 0)); }
 // scale: what 1.0 is. The VU rounds towards 0: the factors are a little larger
 // (1 + 2^-19), so that n / 255 gives n, not n - 1.
 static const float4 TEXTURED = float4(128, 128, 128, 128) * 1.0000019073486328;
 static const float4 PLAIN = float4(255, 255, 255, 128) * 1.0000019073486328;
-void put_colour(uint at, float4 c, float4 scale) {
-    vu_out[at] = asfloat(rgba8(min(max(c * scale, (float4)0), (float4)255)));
+float4 gif_colour(float4 c, float4 scale) {
+    return asfloat(rgba8(min(max(c * scale, (float4)0), (float4)255)));
 }
 // p: after vu::viewport
 int4 screen(float4 p, float q) { return int4(p * 16.0 * q); }
+
 // The clip volume in the coordinates after the viewport, for the guard band
 // (4 pixels inside the GS's 0 to 4096) and the depth range:
 // |p.xyz * clip_scale + p.w * clip_move| <= p.w.
@@ -71,7 +87,7 @@ void clip_vertex(uint from, uint to, uint nreg, uint regs, uint CO) {
 void clip_batch(uint n, uint out_, uint nreg, uint pos, uint item, uint regs, uint ctx, uint tag,
                   uint view, uint work, uint none) {
     const uint PL = work, CO = work + 6, WA = work + 15, WB = work + 24, PKT = work + 33, SAVE = work + 43;
-    vu_mem[none] = asfloat(int4(0x8000, 0, 0, 0));
+    empty_tag(none);
     // The clip volume, as the loop of the program judges it.
     float4 vs = vu_mem[view], vm = vu_mem[view + 1];
     float rz = 2.0 / vs.z;
