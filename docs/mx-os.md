@@ -81,7 +81,7 @@ memory: [vm.md](vm.md). Where it goes (a game OS): [mx-os-plan.md](mx-os-plan.md
   shell sets it with `mx_time_set`, which writes the PS2's clock too.
 - Network (kernel version 30, `<mx/net.h>`): `mx_net_status` (link, speed, address, DHCP,
   lease, MAC) for any program, `MX_EVENT_NET` on a change. The shell sets it up with the
-  settings `net.mode` (`dhcp` or `manual`), `net.ip`, `net.mask`, `net.gw`, `net.dns`; the
+  settings `net.mode` (`dhcp` or `manual`; without it DHCP, unless `net.ip` is set), `net.ip`, `net.mask`, `net.gw`, `net.dns`; the
   kernel applies them a second after the last change.
 - Video (kernel version 31, `<mx/screen.h>`): the shell's settings say what the TV shows:
   `video.mode` (240p, 288p, 480i, 576i, 480p, 576p, 720p, 720p50, 1080i, 1080i50, 1080p24,
@@ -430,7 +430,7 @@ DualShock mode) until the next call; the kernel stops them when the program ends
 ```
 <device>/PS2MAX/<game>/
   <game>.elf
-  game.ini     title=, year=, type=, elf=, args=, data=, versions=, setup=, setup_args=, description=, cover=
+  game.ini     title=, year=, type=, elf=, args=, data=, versions=, setup=, setup_args=, converted=, description=, cover=
   cover.t8     apps/mxshell/tools/mk-cover.py
   <game data>, or with data= elsewhere: its saves and configs only
 <device>/PS2MAX/DATA/<name>/
@@ -460,11 +460,20 @@ The engine reads its data there and writes next to its ELF (rule 10): Quake and 
 
 A game whose data must first be made into something the PS2 reads (Quake 3: its textures, sounds
 and maps for its own renderer) names a setup program with `setup=` and its arguments with
-`setup_args=` (`{data}` as in `args=`). The shell starts it before the game, each time, in the
-game's directory; it checks quickly whether there is anything to do (a stamp of what it made) and
-shows its own screen while it works. Its exit status says what next: 0 starts the game, 2 (the
-user stopped it) goes back to the shell quietly, anything else goes back with the status shown.
-What it makes goes next to the game too, never into the data directory:
+`setup_args=` (`{data}` as in `args=`). It has no screen of its own and runs in the game's
+directory. At Play the shell starts it first with `check` after its arguments, beside the shell: it
+only looks whether there is anything to do (a stamp of what it made) and ends at once, 0 when all
+is made, 3 when something is to be made. With 0 the game starts; with 3 the shell puts the
+converting into its queue (the store's downloader starts it with `bg=<job>` and shows its progress,
+MXSHELL's src/dl.h) and the game cannot be played until it is done. The downloader also starts it
+after a download. Its exit status there: 0 done, 1 failed, 2 stopped. A game the store does not
+know has no queue: the shell starts its setup program in front before it then, and 0 starts the
+game, 2 goes back quietly, anything else goes back with the status shown.
+What it makes goes next to the game too, never into the data directory, and `converted=` names
+it: paths in the game's directory, `,` between them, a first part `*` for each directory there
+(without it: `ps2`).
+The shell's Options of the game show its size and remove it (Convert in the game's details makes
+it again):
 
 ```
 elf=quake3.elf
@@ -473,6 +482,7 @@ versions=Full game:baseq3/pak0.pk3:baseq3,Demo:demoq3/pak0.pk3:demoq3
 args=+set fs_basepath {data} +set com_basegame {version}
 setup=CONVERT.ELF
 setup_args={data} {version}
+converted=ps2,*/ps2tex.pk3,*/ps2snd.pk3
 ```
 
 Data that comes in more than one version (Quake 3's full game and its demo) is named with
@@ -500,12 +510,11 @@ the kernel with a message, and the console is switched off and on. Its directory
 ```
 usb0:/PS2MAX/MXOS/MXKERNEL.ELF   (the bundle)
 usb0:/PS2MAX/MXOS/SETTINGS.DAT   (system.root, shell.path=MXSHELL/MXSHELL.ELF; written by the kernel)
-usb0:/PS2MAX/MXSHELL/            MXSHELL.ELF, game.ini
-usb0:/PS2MAX/MXSTORE/            MXSTORE.ELF, game.ini
+usb0:/PS2MAX/MXSHELL/            MXSHELL.ELF, game.ini (with Files, Media and the store)
 ```
 
-mx OS's own folders and ELFs are in capitals (the store installs its packages `mxshell` and
-`mxstore` there too); all else as before.
+mx OS's own folders and ELFs are in capitals (the store installs its package `mxshell` there
+too); all else as before.
 
 ## Testing a port
 

@@ -22,12 +22,27 @@ IRX_ID("mxio", 1, 0);
    1 ms: 870 KiB/s at 16 KiB, 922 at 64 KiB (probe/iop/fileraw.c). */
 #define PIECE 65536u
 
+/* ioman (the ROM's) has 16 files for the whole IOP: stdio's, mxswap's, those of
+   FILEIO (directories too) and the ones here. At most REAL_FILES of these are
+   open there at a time: before one more, the one a program opened to read only
+   and used the longest ago is closed there (parked), and opened again at its
+   next use. The kernel's own (ELFs being run, the swap file) always stay. */
+#define REAL_FILES 10
+#define PATH_KEPT 96u
+
 static struct {
   int used, host, h;
   int owner;   /* its process (OPEN's flags >> 16), 0: not known */
   u32 pos;     /* of a driver's file: where it is now */
   char dev[12]; /* its device, "usb0:" (MXIO_WATCH's files) */
+  /* a file this may park (park_one): its path, "" when it may not; closed in
+     ioman now, with the size and the time it had; when it was last used */
+  char path[PATH_KEPT];
+  int parked;
+  u32 size, mtime[2];
+  u32 tick;
 } files[MXIO_FILES];
+static u32 ticks;
 
 static u32 rpc_in[MXIO_BUFFER / 4] __attribute__((aligned(16)));
 static s32 rpc_out[MXIO_ANSWER] __attribute__((aligned(16)));
@@ -66,6 +81,75 @@ static void wait_dma(int id) {
     DelayThread(50);
 }
 
+/* a file's size and time by its directory entry: no seek to its end, which
+   on FAT reads the whole chain of its clusters (0.1 s for 450 MiB on USB) */
+static int look(const char *path, u32 *size, u32 *mtime) {
+  static union {
+    io_stat_t st;
+    u32 room[16]; /* a driver may write iomanX's larger one */
+  } u __attribute__((aligned(16)));
+  int r = getstat(path, &u.st);
+  *size = u.st.size;
+  memcpy(mtime, u.st.mtime, 8);
+  return r;
+}
+
+/* one file fewer open in ioman; 0 when there is none to park */
+static int park_one(void) {
+  int old = -1;
+  for (int i = 0; i < MXIO_FILES; i++)
+    if (files[i].used && !files[i].host && !files[i].parked && files[i].path[0] &&
+        (old < 0 || (s32)(files[i].tick - files[old].tick) < 0))
+      old = i;
+  if (old < 0)
+    return 0;
+  if (look(files[old].path, &files[old].size, files[old].mtime) < 0) {
+    files[old].path[0] = 0; /* not this one: the next */
+    return park_one();
+  }
+  close(files[old].h);
+  files[old].parked = 1;
+  return 1;
+}
+
+/* ioman's open, with room made for it */
+static int real_open(const char *path, int flags) {
+  int n = 0, h;
+  for (int i = 0; i < MXIO_FILES; i++)
+    n += files[i].used && !files[i].host && !files[i].parked;
+  if (n >= REAL_FILES)
+    park_one();
+  while ((h = open(path, flags)) == -EMFILE && park_one())
+    ;
+  return h;
+}
+
+/* a file about to be used: open in ioman (0, or an error: gone, or another
+   file there now, as after a change of USB drives) */
+static int unpark(int fd) {
+  files[fd].tick = ++ticks;
+  if (!files[fd].parked)
+    return 0;
+  u32 size, mtime[2];
+  if (look(files[fd].path, &size, mtime) < 0 || size != files[fd].size ||
+      memcmp(mtime, files[fd].mtime, 8))
+    return -EIO;
+  int h = real_open(files[fd].path, FIO_O_RDONLY);
+  if (h < 0)
+    return h;
+  files[fd].h = h;
+  files[fd].pos = 0;
+  files[fd].parked = 0;
+  return 0;
+}
+
+static int file_close(int fd) {
+  files[fd].used = 0;
+  if (files[fd].host)
+    return FAST(close, 1)(files[fd].h);
+  return files[fd].parked ? 0 : close(files[fd].h);
+}
+
 static int do_open(int flags, const char *path) {
   int fd;
   for (fd = 0; fd < MXIO_FILES && files[fd].used; fd++)
@@ -74,6 +158,8 @@ static int do_open(int flags, const char *path) {
     return -24;
   files[fd].pos = 0;
   files[fd].host = 0;
+  files[fd].parked = 0;
+  files[fd].path[0] = 0;
   files[fd].owner = (flags >> 16) & 0xFF;
   flags &= 0xFFFF;
   if (!memcmp(path, "host:", 5) && fast()) {
@@ -86,10 +172,13 @@ static int do_open(int flags, const char *path) {
     }
     /* no host, or it went away: the driver may still have it */
   }
-  int h = open(path, flags);
+  int h = real_open(path, flags);
   if (h < 0)
     return h;
   files[fd].used = 1, files[fd].h = h;
+  files[fd].tick = ++ticks;
+  if (files[fd].owner && flags == FIO_O_RDONLY && strlen(path) < PATH_KEPT)
+    strcpy(files[fd].path, path);
   u32 n = 0;
   while (n < sizeof files[fd].dev - 1 && path[n] && path[n] != ':')
     n++;
@@ -111,8 +200,10 @@ static int seek_to(int fd, u32 pos) {
 
 /* A driver's read in pieces: the next one is read while DMA takes the last */
 static int driver_read(int fd, u32 pos, u32 size, u32 ee) {
-  int r = seek_to(fd, pos), i = 0;
+  int r = unpark(fd), i = 0;
   u32 done = 0;
+  if (!r)
+    r = seek_to(fd, pos);
   if (r < 0)
     return r;
   while (done < size) {
@@ -136,6 +227,7 @@ static int driver_read(int fd, u32 pos, u32 size, u32 ee) {
 }
 
 static int driver_write(int fd, u32 pos, u32 size) {
+  files[fd].tick = ++ticks;
   int r = seek_to(fd, pos);
   if (r < 0)
     return r;
@@ -461,8 +553,7 @@ static void *rpc(int fno, void *data, int size) {
     rpc_out[0] = do_open((int)a[0], (char *)(a + 1));
     break;
   case MXIO_CLOSE:
-    rpc_out[0] = files[fd].host ? FAST(close, 1)(files[fd].h) : close(files[fd].h);
-    files[fd].used = 0;
+    rpc_out[0] = file_close(fd);
     break;
   case MXIO_READ:
     rpc_out[0] = files[fd].host ? FAST(read, 2)(files[fd].h, a[1], a[2], a[3])
@@ -476,6 +567,8 @@ static void *rpc(int fno, void *data, int size) {
   case MXIO_SIZE:
     if (files[fd].host)
       rpc_out[0] = FAST(size, 4)(files[fd].h);
+    else if (files[fd].parked)
+      rpc_out[0] = (int)files[fd].size;
     else {
       rpc_out[0] = lseek(files[fd].h, 0, 2);
       lseek(files[fd].h, (int)files[fd].pos, 0);
@@ -486,13 +579,8 @@ static void *rpc(int fno, void *data, int size) {
        on (the bytes from a[2]): another program's files stay open when one
        ends (a parent waits for its child) */
     for (fd = 0; fd < MXIO_FILES; fd++)
-      if (files[fd].used && !(a[0] == 1 && live(a, fd))) {
-        if (files[fd].host)
-          FAST(close, 1)(files[fd].h);
-        else
-          close(files[fd].h);
-        files[fd].used = 0;
-      }
+      if (files[fd].used && !(a[0] == 1 && live(a, fd)))
+        file_close(fd);
     rpc_out[0] = 0;
     break;
   case MXIO_LOG:
@@ -547,7 +635,7 @@ static void thread(void *arg) {
 
 int _start(int argc, char **argv) {
   (void)argc, (void)argv;
-  iop_thread_t t = {TH_C, 0, thread, 0x1000, 0x50}; /* below the network driver */
+  iop_thread_t t = {TH_C, 0, thread, 0x1800, 0x50}; /* below the network driver */
   sceSifInitRpc(0);
   int id = CreateThread(&t);
   if (id <= 0)

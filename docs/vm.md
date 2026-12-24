@@ -312,7 +312,8 @@ went to frames of 10 s on the PS2. The writer thread instead cleans the dirty pa
 eviction takes next.
 
 The IOP's file manager has 16 descriptors, 3 of them for stdio; a program linked into VM
-holds 2 (its ELF and the swap file), and each mapped file one.
+holds 2 (its ELF and the swap file), and each mapped file one. Under the kernel mxio closes the mapped
+files used the longest ago there when it needs room (`kernel.md`, Files: mxio).
 
 ## PCSX2
 

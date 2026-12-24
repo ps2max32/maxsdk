@@ -399,6 +399,10 @@ entries go:
 `tests/ps2/k31_beside.c` with `vm32_side.elf` (138 refills of the worker beside, its memory,
 VU0 registers and ASID unchanged) and `k32_port.c` with `vm33_msg.elf` (302) on PCSX2.
 
+Version 69 (2026-12-24): more than 16 files at once for programs (mxio, Files below), the swap file
+made at its full size before its use (each boot lost 64 MB of a FAT or exFAT drive before), DHCP
+without network settings.
+
 Version 68 (2026-12-14, `docs/mxmc-plan.md` step 3): MMCE and MX4SIO beside the memory cards.
 - **Why.** MX4SIO (an SD card adapter in a memory card slot) and MMCE (a memory card emulator with
   an SD card: SD2PSX, MemCard PRO2, ...) drive the SIO2 themselves, beside sio2man's users (padman,
@@ -1182,7 +1186,8 @@ the address, "Network disconnected") and writes the screen's network line. What 
 is kept across the kernel's restarts, so a program's end brings no news. `mx_net_status` gives
 link, speed, duplex, MAC, address, mask, gateway, DNS, the DHCP state and the lease left. The
 set-up comes from the settings: `net.mode` `dhcp`, or a fixed address (`net.ip`, `net.mask`,
-`net.gw`, which mxnet starts with, and `net.dns`). The kernel applies them at its start when
+`net.gw`, which mxnet starts with, and `net.dns`); without `net.mode` DHCP, unless `net.ip` is
+set. The kernel applies them at its start when
 the stack differs, and a second after the last change of a `net.*` key
 (`MXSOCK_NET_CONFIG`). The host link's sockets are bound to any address, so it follows a new
 one. Until version 51 none of this worked on the PS2: net.c's words for the calls lay 8 bytes
@@ -1278,7 +1283,9 @@ with VM waited (phase 3a), for every program (`VM_KEPT`): each program's core is
 (`core_place`), its VM a space (`kvm_init`), and its end gives both back (`kvm_front_gone`, the
 kernel's space in front again); the VM's vblank hook stays (`end_cleanup`). The swap file is
 MXOS's only (`SWAP.CFG`, since version 27 `swap.path`; opened at the boot or at the first program with VM once the card reads):
-a program's or a launch's own is not used. A program without VM that would take all memory is
+a program's or a launch's own is not used. Before it is opened a file shorter than `swap.size` is
+made that long and closed (`full_size`, swap.c): FAT and exFAT write a file's size and first cluster
+at the close, and the VM keeps it open until the power goes. A program without VM that would take all memory is
 refused ("takes all memory"); one whose core finds no frames ("no memory for its core"). A page
 fault on a thread whose stack is in the kernel's memory (from 0x80000) is served too (`to_thread`:
 the boot's test of the TLB). The kernel's restart turns the VM off first (`kvm_restart`: the
@@ -1882,6 +1889,13 @@ kernel shows its text screen (not the shell crashing at each start).
 card (`common/include/mxio.h`). `mx_fio_open` uses it if it is there: its descriptors start at 64,
 each call names its position, so a seek costs no call. Directories, remove, mkdir and appending
 stay with FILEIO.
+
+The ROM's ioman has 16 files for everything on the IOP (stdio, FILEIO with its directories, mxswap,
+mxio). From kernel version 69 mxio has 32 of its own and keeps at most 10 of them open in ioman: before one more, the file
+a program opened to read only and used the longest ago is closed there, and opened again at its next
+use (with its size and time checked: another file there now is an error). Files of the kernel (the ELFs
+being run, the swap file) and files open for writing always stay. Found with Quake III's converter,
+which opens nine paks at once beside the shell (`tests/ps2/k112_manyfiles.c`: 24 at once).
 
 `host:` takes the fast path when a `ps2client` has said HELLO: its frames go past lwIP
 (`common/include/mxfast.h`), data straight between SMAP and EE memory: `iop/tcpip/mxfast`, a client
