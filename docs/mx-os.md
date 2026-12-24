@@ -373,7 +373,8 @@ Retail PS2s have 32 MiB; never count on more.
   read buffers 16-byte aligned and sizes whole quadwords: anything else takes a copy on the EE.
 
 Sockets: `<mx/net.h>`, for the LAN. No call waits (`MX_NET_AGAIN`), so a game polls each frame; at most
-4 KiB moves per call. To wait, `mx_net_wait`: the thread sleeps until a socket can go on. A port with BSD
+32 KiB per `mx_net_recv`, 5840 bytes per `mx_net_send` and 4 KiB per datagram call. A call costs the IOP
+about the same however much it moves: read a stream in blocks of 16 to 32 KiB. To wait, `mx_net_wait`: the thread sleeps until a socket can go on. A port with BSD
 socket code adds `$(MX_NET_CFLAGS)`: `socket`, `select`, `fcntl` and the rest are in libmxc
 (`ee/libc/net.c`), blocking unless made non-blocking; a blocking call sleeps, it does not spin. Names: `mx_net_resolve` asks
 the DNS without waiting (AGAIN until it has the answer), `gethostbyname` sleeps meanwhile (IPv4 only).

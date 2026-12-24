@@ -17,6 +17,7 @@ int main(void) {
   test_vcache();
   test_midi();
   test_midiseq();
+  test_mxcopy();
   test_failures += test_malloc();
   if (test_failures) {
     printf("host tests: %d FAILED\n", test_failures);

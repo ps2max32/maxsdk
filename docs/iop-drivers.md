@@ -211,6 +211,35 @@ TCP through lwIP (`probe/iop/net.c`, `net_host.py`: 8 MiB each way), where lwIP 
 before: to the PS2 3.12 s with ps2sdk's modules and `ps2ip-nm`, 3.27 s with mxdev9, mxeth and
 `mxnet`; back 4.14 s and 3.73 s.
 
+mxnet copies and sums by words since 2026-12-24 (`iop/tcpip/mxnet/src/copy.c`, set as lwIP's
+`MEMCPY` and `LWIP_CHKSUM`). A received segment's data starts 2 bytes off a word, and sysclib's
+`memcpy` then goes byte by byte. The same probe on an SCPH-90006, mxeth unchanged:
+
+| | before | by words |
+|---|---|---|
+| copy of 1460 bytes, 2 bytes off a word | 265 us | 50 us |
+| TCP to the PS2 | 2.7 MB/s | 4.2-4.4 MB/s |
+| TCP back | 2.9 MB/s | 3.35 MB/s |
+
+The SCPH-70004 has not been measured with it.
+
+Those numbers are of a program on the IOP. A program on the EE goes through mxsock, where each call
+is an RPC (138 us there and back; the `select` before it 20 us). Since 2026-12-24 `mx_net_recv` moves up to 32 KiB a call: mxsock
+sends it by SIF DMA in pieces of 4 KiB, one going out while lwIP fills the next (`MXSOCK_RECV_TO`),
+`mx_net_send` takes what lwIP's send buffer holds (5840 bytes), and lwIP sends a window update of its
+own only after half the window (`TCP_WND_UPDATE_THRESHOLD`). 8 MiB each way on the same SCPH-90006,
+mxnet with the copy above in both columns:
+
+| Program on the EE | 4 KiB a call, before | now |
+|---|---|---|
+| receive, 32 KiB blocks | 3.2 MB/s (it got 4 KiB) | 4.1 MB/s |
+| receive, 4 KiB blocks | 3.2 MB/s | 3.5 MB/s |
+| send, 5840 bytes and more | 2.2 MB/s (4 KiB) | 2.4 MB/s |
+
+Tried and left out: pieces of 16 KiB (4.3 MB/s, 24 KiB more IOP memory), 8 KiB (no gain), a send
+buffer of 16 segments with 16 KiB a call (sends 3.0 MB/s, about 45 KiB more), lwIP at `-O2` (no gain, 14 KiB more
+code), mxeth with `poll=0` (receives 1 % faster).
+
 Through mxlink (mxdev9, mxeth and mxnet from the card), 2026-11-07: p29 (UDP echo 1132 us,
 2 MiB TCP out and back in 2380 ms), the BSD sockets test, `vm22_net`, `fio_big` and `fio_stress`
 pass; `p21_iolat` on `host:` (the fast path, still inside mxnet): a 32 KiB READ 4.1 ms, a

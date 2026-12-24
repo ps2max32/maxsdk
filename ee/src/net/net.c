@@ -9,8 +9,10 @@
 #include "../../../common/include/mxsock.h"
 
 static struct mx_sif_client srv;
-static u32 in[MXSOCK_ARGS + MXSOCK_MAX / 4] MX_DMA_LINES;
+static u32 in[MXSOCK_ARGS + MXSOCK_SEND_MAX / 4] MX_DMA_LINES;
 static s32 out[MXSOCK_ANSWER + MXSOCK_MAX / 4] MX_DMA_LINES;
+/* a stream's data, by the IOP's DMA (MXSOCK_RECV_TO); only read here */
+static u8 stream[MXSOCK_STREAM_MAX] MX_DMA_LINES;
 /* one call at a time through srv, in and out: + 1, 0 not made yet */
 static int lock;
 
@@ -40,13 +42,16 @@ static int call_data(int fno, u32 a0, u32 a1, u32 a2, u32 a3, const void *data, 
   if (send)
     memcpy(in + MXSOCK_ARGS, data, send);
   in[0] = a0, in[1] = a1, in[2] = a2, in[3] = a3;
-  mx_dcache_writeback(in, sizeof in);
+  u32 ssize = (MXSOCK_ARGS * 4 + send + 15) & ~15u;
+  mx_dcache_writeback(in, ssize);
   volatile s32 *r = MX_UNCACHED(out);
   r[0] = -1;
-  u32 ssize = (MXSOCK_ARGS * 4 + send + 15) & ~15u;
   u32 rsize = (MXSOCK_ANSWER * 4 + back + 15) & ~15u;
   int n = mx_sif_call(&srv, fno, in, ssize, (void *)r, rsize) < 0 ? -1 : r[0];
-  if (n > 0 && to)
+  if (n > 0 && to && fno == MXSOCK_RECV_TO) {
+    mx_dcache_invalidate(stream, (u32)n);
+    memcpy(to, stream, (u32)n);
+  } else if (n > 0 && to)
     memcpy(to, (const void *)MX_UNCACHED(out + MXSOCK_ANSWER), (u32)n);
   if (who)
     who[0] = (u32)r[1], who[1] = (u32)r[2];
@@ -85,7 +90,8 @@ int mx_net_accept(int s, u32 *ip, u32 *port) {
 static u32 limit(u32 size) { return size > MXSOCK_MAX ? MXSOCK_MAX : size; }
 
 int mx_net_send(int s, const void *data, u32 size) {
-  size = limit(size);
+  if (size > MXSOCK_SEND_MAX)
+    size = MXSOCK_SEND_MAX;
   return call_data(MXSOCK_SEND, (u32)s, size, 0, 0, data, size, 0, 0, 0);
 }
 
@@ -95,8 +101,9 @@ int mx_net_sendto(int s, const void *data, u32 size, u32 ip, u32 port) {
 }
 
 int mx_net_recv(int s, void *data, u32 size) {
-  size = limit(size);
-  return call_data(MXSOCK_RECV, (u32)s, size, 0, 0, 0, 0, size, data, 0);
+  if (size > MXSOCK_STREAM_MAX)
+    size = MXSOCK_STREAM_MAX;
+  return call_data(MXSOCK_RECV_TO, (u32)s, size, mx_paddr_of(stream).v, 0, 0, 0, 0, data, 0);
 }
 
 /* "a.b.c.d": 1 and its address */

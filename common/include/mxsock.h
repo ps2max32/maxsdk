@@ -16,7 +16,13 @@
 #define MXSOCK_SID 0x4D58534B /* "MXSK" */
 #define MXSOCK_ARGS 8
 #define MXSOCK_ANSWER 4
-#define MXSOCK_MAX 4096u /* bytes of data in one call */
+#define MXSOCK_MAX 4096u /* bytes of data in one call, but for the two below */
+#ifndef MXSOCK_SEND_MAX
+#define MXSOCK_SEND_MAX 5840u /* in one MXSOCK_SEND: what mxnet's TCP_SND_BUF takes */
+#endif
+#ifndef MXSOCK_STREAM_MAX
+#define MXSOCK_STREAM_MAX 32768u /* in one MXSOCK_RECV_TO */
+#endif
 #define MXSOCK_SOCKETS 32
 #define MXSOCK_LIVE 16 /* processes in MXSOCK_CLOSE_ALL */
 
@@ -66,7 +72,13 @@ enum {
      and the address, AGAIN while it is asked (the same name again later),
      MXSOCK_NOTFOUND. The IOP's resolver thread holds MXSOCK_LOOKUPS names and asks
      them one after the other; lwIP keeps what it found a while (DNS_TABLE_SIZE). */
-  MXSOCK_RESOLVE
+  MXSOCK_RESOLVE,
+  /* a stream's data straight to EE memory: socket, size (at most
+     MXSOCK_STREAM_MAX), the EE's physical address (64-byte aligned, one piece);
+     answer: bytes, 0 at the end. The data goes by SIF DMA, MXSOCK_MAX at a time
+     while the next is taken from the stack, and is there before the answer; up
+     to 15 bytes after it may be written too. */
+  MXSOCK_RECV_TO
 };
 
 #define MXSOCK_NAME 256

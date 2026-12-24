@@ -4,7 +4,7 @@
 # mxnet.irx, on maxsdk's mxeth (docs/iop-drivers.md); the fast path for host:
 # files is a module of its own, iop/tcpip/mxfast.
 MODULE = mxnet
-SRCS   = ps2ip.c sys_arch.c
+SRCS   = ps2ip.c sys_arch.c copy.c
 
 LWIP ?= $(abspath ../../../../lwip)
 CFLAGS_MODULE = -DLWIP_NOASSERT -DLWIP_COMPAT_MUTEX -DLWIP_COMPAT_MUTEX_ALLOWED -DPS2IP_DHCP \

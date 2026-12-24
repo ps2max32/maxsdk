@@ -24,5 +24,6 @@ void test_tex(void);
 void test_vcache(void);
 void test_midi(void);
 void test_midiseq(void);
+void test_mxcopy(void);
 
 #endif

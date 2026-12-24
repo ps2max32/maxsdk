@@ -19,9 +19,13 @@ static struct {
   int fd; /* lwIP's + 1, 0: free */
   int owner; /* its process (MXSOCK_SOCKET), 0: not known */
   int connecting;
+  int ended; /* RECV_TO saw the end after data: the next receive says it (END_*) */
 } sockets[MXSOCK_SOCKETS];
 
-static u32 rpc_in[MXSOCK_ARGS + MXSOCK_MAX / 4] __attribute__((aligned(16)));
+#define END_CLOSED 1 /* the other side is done: 0 */
+#define END_ERROR 2  /* MXSOCK_CLOSED */
+
+static u32 rpc_in[MXSOCK_ARGS + MXSOCK_SEND_MAX / 4] __attribute__((aligned(16)));
 static s32 rpc_out[MXSOCK_ANSWER + MXSOCK_MAX / 4] __attribute__((aligned(16)));
 
 static int ready(int fd, int want) {
@@ -46,6 +50,7 @@ static int add(int fd, int owner) {
       sockets[s].fd = fd + 1;
       sockets[s].owner = owner;
       sockets[s].connecting = 0;
+      sockets[s].ended = 0;
       return s;
     }
   lwip_close(fd);
@@ -192,13 +197,11 @@ static int differs(const struct mxnet_status *a, const struct mxnet_status *b) {
          a->dns != b->dns || a->dhcp != b->dhcp || memcmp(a->mac, b->mac, 6);
 }
 
-static void watch_send(void) {
+/* starts a SIF DMA; its id */
+static int to_ee(void *from, u32 ee, u32 size) {
   SifDmaTransfer_t d;
   int st, id;
-  u32 gen = sent.gen + 1;
-  sent = seen;
-  sent.gen = gen;
-  d.src = &sent, d.dest = (void *)watch_ee, d.size = sizeof sent, d.attr = 0;
+  d.src = from, d.dest = (void *)ee, d.size = (int)size, d.attr = 0;
   do {
     CpuSuspendIntr(&st);
     id = (int)sceSifSetDma(&d, 1);
@@ -206,6 +209,14 @@ static void watch_send(void) {
     if (!id)
       DelayThread(100);
   } while (!id);
+  return id;
+}
+
+static void watch_send(void) {
+  u32 gen = sent.gen + 1;
+  sent = seen;
+  sent.gen = gen;
+  int id = to_ee(&sent, watch_ee, sizeof sent);
   while (sceSifDmaStat(id) >= 0)
     DelayThread(50);
 }
@@ -229,6 +240,37 @@ static int live(const u8 *p, int owner) {
     if (p[i] == owner)
       return 1;
   return 0;
+}
+
+/* A stream's data to the EE (MXSOCK_RECV_TO), through two buffers in turn: one
+   goes by SIF DMA while the stack fills the other. */
+static int recv_to(int s, int fd, u32 ee, u32 len) {
+  static u8 second[MXSOCK_MAX] __attribute__((aligned(16)));
+  u8 *buf[2] = {(u8 *)(rpc_out + MXSOCK_ANSWER), second};
+  int id[2] = {0, 0}, i = 0;
+  u32 done = 0;
+  if (!len)
+    return 0;
+  while (done < len) {
+    u32 want = len - done > MXSOCK_MAX ? MXSOCK_MAX : len - done;
+    if (!(ready(fd, MXSOCK_READ) & MXSOCK_READ))
+      break;
+    while (id[i] && sceSifDmaStat(id[i]) >= 0)
+      DelayThread(50); /* rare: a piece's DMA is far shorter than its copy */
+    int n = lwip_recv(fd, buf[i], (int)want, MSG_DONTWAIT);
+    if (n <= 0) {
+      if (!done)
+        return n < 0 ? MXSOCK_CLOSED : 0;
+      sockets[s].ended = n < 0 ? END_ERROR : END_CLOSED;
+      break;
+    }
+    id[i] = to_ee(buf[i], ee + done, ((u32)n + 15) & ~15u);
+    done += (u32)n;
+    if ((u32)n < want)
+      break;
+    i ^= 1;
+  }
+  return done ? (int)done : MXSOCK_AGAIN;
 }
 
 static void *rpc(int fno, void *data, int size) {
@@ -283,7 +325,12 @@ static void *rpc(int fno, void *data, int size) {
     return r;
   }
   int fd = sockets[s].fd - 1, n;
-  u32 len = a[1] > MXSOCK_MAX ? MXSOCK_MAX : a[1];
+  u32 most = fno == MXSOCK_SEND ? MXSOCK_SEND_MAX : fno == MXSOCK_RECV_TO ? MXSOCK_STREAM_MAX : MXSOCK_MAX;
+  u32 len = a[1] > most ? most : a[1];
+  if (sockets[s].ended && (fno == MXSOCK_RECV || fno == MXSOCK_RECV_TO)) {
+    r[0] = sockets[s].ended == END_ERROR ? MXSOCK_CLOSED : 0;
+    return r;
+  }
   struct sockaddr_in addr;
   int alen = sizeof addr;
   switch (fno) {
@@ -329,6 +376,9 @@ static void *rpc(int fno, void *data, int size) {
     n = lwip_recv(fd, out, (int)len, MSG_DONTWAIT);
     r[0] = n < 0 ? MXSOCK_CLOSED : n;
     break;
+  case MXSOCK_RECV_TO:
+    r[0] = recv_to(s, fd, a[2] & 0x1FFFFFC0u, len);
+    break;
   case MXSOCK_SENDTO:
     address(&addr, a[2], a[3]);
     n = lwip_sendto(fd, in, (int)len, 0, (struct sockaddr *)&addr, sizeof addr);
@@ -349,6 +399,8 @@ static void *rpc(int fno, void *data, int size) {
     break;
   case MXSOCK_POLL:
     r[0] = ready(fd, (int)a[1]);
+    if (sockets[s].ended)
+      r[0] |= (int)a[1] & MXSOCK_READ;
     break;
   default:
     r[0] = -22;
@@ -390,12 +442,21 @@ static void *wait_rpc(int fno, void *data, int size) {
   if (w > top)
     top = w;
   u32 us = a[2] > MXSOCK_WAIT_MAX_US ? MXSOCK_WAIT_MAX_US : a[2];
+  u32 ends = 0; /* an end RECV_TO keeps can be read at once; select knows nothing of it */
+  for (int s = 0; s < MXSOCK_SOCKETS; s++)
+    if (a[0] >> s & 1 && sockets[s].fd && sockets[s].ended)
+      ends |= 1u << s;
+  if (ends)
+    us = 0;
   struct timeval t = {0, (long)us};
   int n = top ? lwip_select(top, a[0] ? &rd : 0, a[1] ? &wr : 0, 0, &t) : 0;
   if (!top && us)
     DelayThread(us); /* nothing to wait for: the timeout, as select would */
+  u32 rr = n > 0 ? wait_ready(a[0], &rd) : 0;
+  for (u32 more = ends & ~rr; n >= 0 && more; more &= more - 1)
+    n++;
   r[0] = n < 0 ? MXSOCK_BADF : n;
-  r[1] = n > 0 ? (s32)wait_ready(a[0], &rd) : 0;
+  r[1] = n > 0 ? (s32)(rr | ends) : 0;
   r[2] = n > 0 ? (s32)wait_ready(a[1], &wr) : 0;
   r[3] = 0;
   return r;

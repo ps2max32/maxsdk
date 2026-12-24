@@ -158,6 +158,12 @@
 /* TCP receive window. */
 #define TCP_WND                 32768
 
+/* A segment of its own that only says "the window is open again" goes out once
+   the program has read this much, not after lwIP's default of 4 segments: the
+   acknowledgements (one per two segments) carry the window too, and each
+   segment sent costs the IOP. */
+#define TCP_WND_UPDATE_THRESHOLD	(TCP_WND / 2)
+
 /* ---------- DHCP options ---------- */
 #ifdef PS2IP_DHCP
 /**
@@ -231,6 +237,12 @@
  * application buffers to pbufs.
  */
 #define LWIP_CHECKSUM_ON_COPY	1
+
+/* By words, also when the data is not on a word (src/copy.c): a received
+   segment's data never is, and sysclib's memcpy goes byte by byte then. */
+#include <mxcopy.h>
+#define MEMCPY(dst, src, len)	mxnet_copy(dst, src, len)
+#define LWIP_CHKSUM		mxnet_sum
 
 /*
    ------------------------------------

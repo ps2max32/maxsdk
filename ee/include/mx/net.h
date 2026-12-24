@@ -16,7 +16,9 @@
 #define MX_NET_WRITE 2
 #define MX_NET_TCP 1
 #define MX_NET_UDP 2
-#define MX_NET_MAX 4096u /* the most one send or recv moves */
+#define MX_NET_MAX 4096u /* the most one sendto or recvfrom moves */
+#define MX_NET_SEND_MAX 5840u /* the most one send takes */
+#define MX_NET_RECV_MAX 32768u /* the most one recv gives; larger blocks are faster */
 #define MX_NET_FOREVER 0xFFFFFFFFu /* mx_net_wait's timeout: no end */
 
 #define mx_net_ip(a, b, c, d) ((u32)(a) | (u32)(b) << 8 | (u32)(c) << 16 | (u32)(d) << 24)
@@ -30,9 +32,11 @@ int mx_net_listen(int s, int backlog);
 int mx_net_accept(int s, u32 *ip, u32 *port);
 /* AGAIN until the connection is up: call again until 0 or another error */
 int mx_net_connect(int s, u32 ip, u32 port);
-/* bytes taken: at most MX_NET_MAX, maybe fewer than size */
+/* bytes taken: at most MX_NET_SEND_MAX, maybe fewer than size */
 int mx_net_send(int s, const void *data, u32 size);
-/* bytes received, 0 at the end of a connection */
+/* bytes received, at most MX_NET_RECV_MAX, 0 at the end of a connection. A call
+   costs the IOP about the same however much it moves: read 16 to 32 KiB at a
+   time when speed counts, not 4. */
 int mx_net_recv(int s, void *data, u32 size);
 int mx_net_sendto(int s, const void *data, u32 size, u32 ip, u32 port);
 int mx_net_recvfrom(int s, void *data, u32 size, u32 *ip, u32 *port);
