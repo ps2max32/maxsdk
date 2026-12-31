@@ -376,3 +376,34 @@ clean:
 	rm -rf $(OUT)
 
 .PHONY: all lib batch libc picolibc test-host check-deps check-phys gen clean
+
+# Opt in explicitly. The default libc link and its weak references are unchanged.
+MBEDTLS ?= $(PS2MAX)/libs/mbedtls
+ENTROPY_DIR = $(HERE)/ee/libc/entropy
+ENTROPY_FLAGS = $(LIBC_CFLAGS) -nostdlibinc -fno-stack-protector -I$(ENTROPY_DIR) \
+                -I$(MBEDTLS)/include -I$(MBEDTLS)/library -DMBEDTLS_CONFIG_FILE='"config.h"'
+ENTROPY_OBJS = $(addprefix $(OUT)/entropy/,aes.o ctr_drbg.o sha256.o platform_util.o)
+.PHONY: entropy
+entropy: $(OUT)/mxentropy.o
+$(OUT)/entropy/%.o: $(MBEDTLS)/library/%.c $(ENTROPY_DIR)/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(ENTROPY_FLAGS) -fvisibility=hidden -MMD -c $< -o $@
+$(OUT)/entropy/provider.o: $(ENTROPY_DIR)/provider.c $(ENTROPY_DIR)/config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(ENTROPY_FLAGS) -MMD -c $< -o $@
+# Keep the private configuration out of the application's Mbed TLS namespace.
+$(OUT)/mxentropy.o: $(OUT)/entropy/provider.o $(ENTROPY_OBJS)
+	$(LLVM)/ld.lld -r -m elf32ltsmipn32 $^ -o $@.tmp
+	$(LLVM)/llvm-objcopy --localize-hidden $@.tmp $@
+	rm -f $@.tmp
+-include $(ENTROPY_OBJS:.o=.d) $(OUT)/entropy/provider.d
+
+.PHONY: entropy-check
+entropy-check: $(OUT)/entropy/check-standalone.elf $(OUT)/entropy/check-mxos.elf
+$(OUT)/entropy/check-standalone.elf: private MX_TARGET = standalone
+$(OUT)/entropy/check-standalone.elf: $(OUT)/libmx.a $(MX_LD_phys)
+$(OUT)/entropy/check-mxos.elf: private MX_TARGET = mxos
+$(OUT)/entropy/check-mxos.elf: $(LIBK) $(MX_LD_vm)
+$(OUT)/entropy/check-%.elf: $(HERE)/tests/entropy/check.c $(OUT)/mxentropy.o $(LIBMXC) $(RT_BUILTINS) $(CRT0)
+	$(CC) $(LIBC_CFLAGS) -D_DEFAULT_SOURCE -c $< -o $(@:.elf=.o)
+	$(call link,$@,$(CRT0) $(@:.elf=.o) $(OUT)/mxentropy.o $(LIBC_LIBS))

@@ -3,6 +3,7 @@
 A ground-up SDK for the PlayStation 2 Emotion Engine, built for the clang/LLVM R5900 toolchain. No
 ps2sdk: below it are only the PS2 BIOS and the hardware. The plan is `../PLAN_MAXSDK.md`; measured
 hardware facts are in [docs/](docs/README.md).
+See [persistent getentropy](docs/entropy.md) for optional memory card seeding on standalone and MXOS.
 
 ```
 make                 # libmx.a, crt0.o, tests/*.elf, probe/*.elf (clang, ps2max build/libs/maxsdk)
